@@ -112,15 +112,15 @@ defmodule Blop.Response do
   end
 
   defp extract_msg_att(["RFC822", ".HEADER", {:literal, [_number, body]}]) do
-    Mail.Parsers.RFC2822.parse(body)
+    parse_message(body)
   end
 
   defp extract_msg_att(["RFC822", {:literal, [_number, body]}]) do
-    Mail.Parsers.RFC2822.parse(body)
+    parse_message(body)
   end
 
   defp extract_msg_att(["BODY", _section, {:literal, [_number, body]}]) do
-    Mail.Parsers.RFC2822.parse(body)
+    parse_message(body)
   end
 
   defp extract_msg_att(["FLAGS" | flags]) do
@@ -163,4 +163,34 @@ defmodule Blop.Response do
   defp extract_mbx_flag({:mbx_list_oflag, [flag_extension: ["\\", {:atom, flag}]]}) do
     flag
   end
+
+  # Mail raises on header bytes that are not UTF-8 (an unencoded GBK Subject, say).
+  # Bodies are left as they came so callers can convert them from their charset.
+  defp parse_message(raw) do
+    raw
+    |> latin1_headers()
+    |> Mail.Parsers.RFC2822.parse()
+  rescue
+    FunctionClauseError ->
+      # a part header inside a multipart message is the only place left
+      raw
+      |> latin1_to_utf8()
+      |> Mail.Parsers.RFC2822.parse()
+  end
+
+  defp latin1_headers(raw) do
+    case :binary.split(raw, "\r\n\r\n") do
+      [headers, rest] ->
+        if String.valid?(headers) do
+          raw
+        else
+          latin1_to_utf8(headers) <> "\r\n\r\n" <> rest
+        end
+
+      [_] ->
+        raw
+    end
+  end
+
+  defp latin1_to_utf8(binary), do: :unicode.characters_to_binary(binary, :latin1, :utf8)
 end
