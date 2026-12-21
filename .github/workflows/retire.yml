@@ -23,7 +23,7 @@ jobs:
   retire:
     uses: swoosh/actions/.github/workflows/retire.yml@main
     with:
-      package: 'swoosh'
+      package: 'blop'
       version: ${{ inputs.version }}
       reason: ${{ inputs.reason }}
       message: ${{ inputs.message }}
