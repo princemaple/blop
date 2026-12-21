@@ -101,6 +101,7 @@ defmodule Blop.ClientIntegrationTest do
     end)
 
     assert {:ok, responses} = Client.idle(client_a)
+
     assert Enum.any?(responses, fn
              {"EXISTS", _} -> true
              _ -> false

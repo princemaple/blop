@@ -59,7 +59,31 @@ defmodule Blop.ClientTest do
         # Tell test what was received
         send(test_pid, {:server_received, data})
         server_loop(test_pid)
+
+      :socket_closed ->
+        send(test_pid, :server_closed)
+        server_loop(test_pid)
     end
+  end
+
+  defp new_client(opts) do
+    {:ok, server_pid} = start_server()
+
+    task =
+      Task.async(fn ->
+        Client.new(
+          [
+            host: "test",
+            socket_module: Blop.MockSocket,
+            "Elixir.Blop.MockSocket": [server_pid: server_pid]
+          ] ++ opts
+        )
+      end)
+
+    assert_receive {:server_get_reply, caller}
+    send(caller, {:socket_reply, "* OK [CAPABILITY IMAP4rev1] MockServer ready\r\n"})
+
+    {task, server_pid}
   end
 
   describe "commands" do
@@ -214,6 +238,97 @@ defmodule Blop.ClientTest do
 
       assert {:ok, responses} = result
       assert {"EXISTS", 1} in responses
+    end
+  end
+
+  describe "robustness" do
+    test "a silent server yields a timeout error and closes the socket" do
+      {task, _server} = new_client(timeout: 50)
+      {:ok, client} = Task.await(task)
+      Agent.update(client, &Map.put(&1, :logged_in, true))
+
+      list_task = Task.async(fn -> Client.list(client) end)
+
+      assert_receive {:server_received, _cmd}
+      assert_receive {:server_get_reply, _caller}
+
+      assert {:error, :timeout} = Task.await(list_task)
+      assert_receive :server_closed
+      assert Client.info(client).mailboxes == []
+    end
+
+    test "a tagged reply split across chunks is recognised" do
+      {task, _server} = new_client([])
+      {:ok, client} = Task.await(task)
+      Agent.update(client, &Map.put(&1, :logged_in, true))
+
+      list_task = Task.async(fn -> Client.list(client) end)
+
+      assert_receive {:server_received, cmd}
+      [tag, _] = String.split(cmd, " ", parts: 2)
+      {first, rest} = String.split_at(tag, 2)
+
+      assert_receive {:server_get_reply, caller}
+      send(caller, {:socket_reply, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n#{first}"})
+
+      assert_receive {:server_get_reply, caller}
+      send(caller, {:socket_reply, "#{rest} OK LIST completed\r\n"})
+
+      assert [%Blop.Mailbox{name: "INBOX"}] = Task.await(list_task)
+    end
+
+    test "new/1 returns an error when the automatic login is rejected" do
+      {task, _server} = new_client(login: {"user", "wrong"})
+
+      assert_receive {:server_received, cmd}
+      [tag, _] = String.split(cmd, " ", parts: 2)
+
+      assert_receive {:server_get_reply, caller}
+      send(caller, {:socket_reply, "#{tag} NO Login fail\r\n"})
+
+      assert {:error, _} = Task.await(task)
+    end
+
+    test "new/1 returns an error when the server never greets" do
+      {:ok, server_pid} = start_server()
+
+      task =
+        Task.async(fn ->
+          Client.new(
+            host: "test",
+            timeout: 50,
+            socket_module: Blop.MockSocket,
+            "Elixir.Blop.MockSocket": [server_pid: server_pid]
+          )
+        end)
+
+      assert_receive {:server_get_reply, _caller}
+      assert {:error, :timeout} = Task.await(task)
+    end
+
+    test "the password is not written to the debug log" do
+      {task, _server} = new_client([])
+      {:ok, client} = Task.await(task)
+
+      previous = Logger.level()
+      Logger.configure(level: :debug)
+      on_exit(fn -> Logger.configure(level: previous) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :debug], fn ->
+          login_task = Task.async(fn -> Client.login(client, "user", "s3cret") end)
+
+          assert_receive {:server_received, cmd}
+          [tag, _] = String.split(cmd, " ", parts: 2)
+
+          assert_receive {:server_get_reply, caller}
+          send(caller, {:socket_reply, "#{tag} OK LOGIN completed\r\n"})
+
+          assert :ok = Task.await(login_task)
+        end)
+
+      assert log =~ "LOGIN user [REDACTED]"
+      refute log =~ "s3cret"
     end
   end
 end

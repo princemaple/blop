@@ -15,13 +15,23 @@ defmodule Blop.MockSocket do
     :ok
   end
 
-  def recv(pid, _length \\ 0) do
+  def recv(pid, length \\ 0, timeout \\ 1000)
+
+  def recv(pid, _length, timeout) do
     Process.send(pid, {:socket_recv, self()}, [])
 
     receive do
       {:socket_reply, data} -> {:ok, data}
     after
-      1000 -> {:error, :timeout}
+      timeout_ms(timeout) -> {:error, :timeout}
     end
   end
+
+  def close(pid) do
+    Process.send(pid, :socket_closed, [])
+    :ok
+  end
+
+  defp timeout_ms(:infinity), do: 1000
+  defp timeout_ms(timeout), do: timeout
 end

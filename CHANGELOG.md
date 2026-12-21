@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `:timeout` option for `Client.new/1` (default 30 seconds) covering connect, greeting and every reply
+
+### Changed
+
+- A timeout or a closed connection now returns `{:error, reason}` and closes the socket, instead of
+  raising a `MatchError` or waiting forever. IDLE still waits without a limit for server updates.
+- `Client.new/1` returns `{:error, reason}` when connecting, the greeting or the automatic login
+  fails. Before, a rejected login still returned `{:ok, client}` with `logged_in: false`.
+- Replies are collected as iodata and only the unfinished last line is rescanned for the tagged
+  line, so large messages no longer cost quadratic time. A tagged line split across two reads is now
+  recognised.
+- `Client.list/3` keeps the previous mailbox list when the command fails.
+- The debug log no longer contains the password of a `LOGIN` command.
+
 ## [0.2.0] - 2025-12-28
 
 ### Added
