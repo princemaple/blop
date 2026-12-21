@@ -79,5 +79,24 @@ defmodule Blop.RequestTest do
     test "range step -1" do
       assert Request.sequence_set(5..1//-1) == "5:1"
     end
+
+    test "a range with another step lists its members" do
+      assert Request.sequence_set(1..10//2) == "1,3,5,7,9"
+      assert Request.sequence_set(10..1//-3) == "10,7,4,1"
+      assert Request.sequence_set([1..3, 7..11//2]) == "1:3,7,9,11"
+    end
+
+    test "an empty range inside a list is left out" do
+      assert Request.sequence_set([1, 5..1//2, 3]) == "1,3"
+      assert Request.sequence_set([1, 1..5//-1, 3]) == "1,3"
+    end
+
+    test "a sequence set that would be empty is an error, not a malformed command" do
+      for empty <- [5..1//2, 1..10//-2, 1..5//-1, 5..1//1, 1..0//1, []] do
+        assert_raise ArgumentError, fn -> Request.sequence_set(empty) end
+      end
+
+      assert_raise ArgumentError, fn -> Request.sequence_set([5..1//2, 1..5//-1]) end
+    end
   end
 end
