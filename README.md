@@ -54,3 +54,19 @@ Create a mailbox and list them:
 Client.create(client, "New Mailbox")
 Client.list(client)
 ```
+
+Read the MIME tree of a message and download a single part instead of the whole message:
+
+```elixir
+{:ok, structure} = Client.fetch_structure(client, 1)
+
+[text, html, attachment] = Blop.Structure.flatten(structure)
+# attachment.section => "2", attachment.encoding => "base64"
+# attachment.disposition => {"attachment", %{"filename" => "report.pdf"}}
+
+{:ok, bytes} = Client.fetch_section(client, 1, attachment.section)
+pdf = Blop.Structure.decode(bytes, attachment.encoding)
+```
+
+`fetch_section/3` uses `BODY.PEEK`, so the message is not marked as seen. Bytes are returned in
+the part's transfer encoding and are not converted from its charset.

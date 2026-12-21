@@ -68,4 +68,38 @@ defmodule Blop.ParserResponseTest do
       assert message.headers["subject"] == "naïve 世界"
     end
   end
+
+  describe "BODY sections" do
+    defp section_reply(section, body) do
+      "* 1 FETCH (BODY[#{section}] {#{byte_size(body)}}\r\n#{body})\r\nEX1 OK done\r\n"
+    end
+
+    defp extract!(reply) do
+      {:ok, [fetched, _tagged]} = reply |> Parser.response() |> Response.extract()
+      fetched
+    end
+
+    test "a part or TEXT literal is returned as raw bytes" do
+      pdf = <<"%PDF", 1, 255, 13, 10, "JVBERi0=">>
+
+      for section <- ["1", "1.2", "2.1.3", "TEXT", "2.TEXT"] do
+        assert [{:body_section, ^section, ^pdf}] = extract!(section_reply(section, pdf))
+      end
+    end
+
+    test "a part body that is not a message does not raise" do
+      assert [{:body_section, "2", "JVBERi0="}] = extract!(section_reply("2", "JVBERi0="))
+    end
+
+    test "HEADER, MIME and the empty section are still parsed as messages" do
+      headers = "Subject: x\r\nContent-Type: text/plain\r\n\r\n"
+
+      for section <- ["HEADER", "2.MIME", "1.HEADER"] do
+        assert [%Mail.Message{headers: %{"subject" => "x"}}] =
+                 extract!(section_reply(section, headers))
+      end
+
+      assert [%Mail.Message{}] = extract!(section_reply("", "Subject: x\r\n\r\nbody\r\n"))
+    end
+  end
 end

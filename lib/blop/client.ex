@@ -242,6 +242,128 @@ defmodule Blop.Client do
   end
 
   @doc """
+  Fetch the MIME tree of one message without downloading its body.
+
+  `sequence` is a message number or a sequence set such as `"3"` or `"1:5"`; for a set only the
+  first message's structure is returned. See `Blop.Structure` for the shape of the result. Use
+  `fetch_section/3` with the `:section` of a part to download it.
+
+  Returns `{:error, :not_logged_in}` before login, `{:error, :not_found}` when no message matches,
+  `{:error, {"NO" | "BAD", text}}` when the server refuses and `{:error, :invalid_sequence}` for a
+  malformed sequence.
+
+      {:ok, structure} = Client.fetch_structure(client, 1)
+  """
+  @spec fetch_structure(pid(), pos_integer() | String.t()) ::
+          {:ok, Blop.Structure.t()} | {:error, term}
+  def fetch_structure(client, sequence) do
+    with {:ok, sequence} <- check_sequence(sequence),
+         {:ok, raw} <- exec_raw(client, Request.fetch(sequence, "BODYSTRUCTURE")) do
+      case Regex.run(~r/^\* \d+ FETCH \([^()"{]*?BODYSTRUCTURE /m, raw, return: :index) do
+        [{start, length}] ->
+          raw
+          |> binary_part(start + length, byte_size(raw) - start - length)
+          |> Blop.Structure.parse()
+
+        nil ->
+          {:error, :not_found}
+      end
+    end
+  end
+
+  @doc """
+  Download one part of a message with `BODY.PEEK[section]`, which does not set `\\Seen`.
+
+  `section` is a part number from `Blop.Structure` such as `"1.2"`, optionally followed by `.MIME`,
+  `.HEADER` or `.TEXT`, or just `"TEXT"` or `"HEADER"`. The bytes are returned exactly as the server
+  sent them, still in the part's transfer encoding; decode them with `Blop.Structure.decode/2`.
+
+  Returns `{:error, :invalid_section}` or `{:error, :invalid_sequence}` without contacting the
+  server when an argument is malformed, and `{:error, :not_found}` when the server has no such
+  part. `sequence` must select one message.
+
+      {:ok, bytes} = Client.fetch_section(client, 1, "2")
+  """
+  @spec fetch_section(pid(), pos_integer() | String.t(), String.t()) ::
+          {:ok, binary} | {:error, term}
+  def fetch_section(client, sequence, section) do
+    with {:ok, section} <- check_section(section),
+         {:ok, sequence} <- check_sequence(sequence),
+         {:ok, raw} <- exec_raw(client, Request.fetch(sequence, "BODY.PEEK[#{section}]")) do
+      case Regex.run(
+             ~r/^\* \d+ FETCH \([^()"{]*?BODY\[#{Regex.escape(section)}\] \{(\d+)\}\r\n/im,
+             raw,
+             return: :index
+           ) do
+        [{start, length}, {size_start, size_length}] ->
+          size = raw |> binary_part(size_start, size_length) |> String.to_integer()
+          offset = start + length
+
+          if offset + size <= byte_size(raw) do
+            {:ok, binary_part(raw, offset, size)}
+          else
+            {:error, :truncated}
+          end
+
+        nil ->
+          {:error, :not_found}
+      end
+    end
+  end
+
+  defp check_sequence(sequence) do
+    sequence = Request.sequence_set(sequence)
+
+    if Regex.match?(~r/\A(\d+|\*)(:(\d+|\*))?(,(\d+|\*)(:(\d+|\*))?)*\z/, sequence) do
+      {:ok, sequence}
+    else
+      {:error, :invalid_sequence}
+    end
+  end
+
+  defp check_section(section) when is_binary(section) do
+    if Regex.match?(~r/\A(\d+(\.\d+)*(\.(TEXT|MIME|HEADER))?|TEXT|HEADER)\z/i, section) do
+      {:ok, String.upcase(section)}
+    else
+      {:error, :invalid_section}
+    end
+  end
+
+  defp check_section(_), do: {:error, :invalid_section}
+
+  # Replies the ABNF grammar cannot parse (nested BODYSTRUCTURE) or that are not messages (a part)
+  # are cut out of the raw reply by the callers.
+  defp exec_raw(client_agent, %Request{} = req) do
+    with true <- Agent.get(client_agent, & &1.logged_in) || {:error, :not_logged_in} do
+      client =
+        Agent.get_and_update(
+          client_agent,
+          &{&1, %{&1 | tag_number: &1.tag_number + 1}}
+        )
+
+      req = %{req | tag: "EX#{client.tag_number}"}
+
+      imap_send(client, req)
+
+      with {:ok, raw} <- imap_receive(client, req) do
+        tagged_status(raw, req.tag)
+      end
+    end
+  end
+
+  defp tagged_status(raw, tag) do
+    # a literal can contain a line that looks tagged, the real one is the last
+    case ~r/^#{Regex.escape(tag)} (OK|NO|BAD)(?: ([^\r]*))?\r$/m
+         |> Regex.scan(raw)
+         |> List.last() do
+      [_, "OK" | _] -> {:ok, raw}
+      [_, status, text] -> {:error, {status, text}}
+      [_, status] -> {:error, {status, ""}}
+      nil -> {:error, :bad_reply}
+    end
+  end
+
+  @doc """
   Append a message to a mailbox.
   """
   def append(client, mailbox, content, flags \\ [], datetime \\ nil) do

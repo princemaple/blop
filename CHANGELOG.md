@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `Client.fetch_structure/2` returns the MIME tree of a message (`BODYSTRUCTURE`) as parsed by the new
+  `Blop.Structure`, including RFC 3501 section numbers. Nested multipart structures, which the
+  ABNF grammar could not parse, work.
+- `Client.fetch_section/3` downloads one part with `BODY.PEEK[section]` as raw bytes, and
+  `Blop.Structure.decode/2` decodes them using the part's transfer encoding.
+- `Blop.Structure.flatten/1` lists the leaf parts of a structure.
+
+### Fixed
+
+- Fetching `BODY[TEXT]` or a numbered part with `Client.exec/2` no longer raises. The reply is
+  `{:body_section, section, bytes}` instead of a parsed message, and `Client.fetch/3` skips it.
+
 ## [0.3.2] - 2026-12-21
 
 ### Fixed
