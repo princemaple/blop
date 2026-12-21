@@ -108,8 +108,16 @@ defmodule Blop.BodyStructureIntegrationTest do
     assert {:ok, _} = Client.fetch_section(client, 1, "2")
     assert {:ok, _} = Client.fetch_section(client, 1, "1.1")
 
-    assert {:ok, [[flags: flags] | _]} = Client.exec(client, Request.fetch("1", "FLAGS"))
-    refute "\\Seen" in flags
+    seen? = fn ->
+      {:ok, [[flags: flags] | _]} = Client.exec(client, Request.fetch("1", "FLAGS"))
+      Enum.any?(flags, &match?({:flag_fetch, [flag: "\\Seen"]}, &1))
+    end
+
+    refute seen?.()
+
+    # control: a fetch without PEEK does mark it, so the check above can fail
+    assert {:ok, _} = Client.exec(client, Request.fetch("1", "BODY[1.1]"))
+    assert seen?.()
   end
 
   test "an attachment of 1 MB round-trips" do

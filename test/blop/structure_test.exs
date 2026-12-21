@@ -138,4 +138,18 @@ defmodule Blop.StructureTest do
       end
     end
   end
+
+  describe "robustness" do
+    test "a multipart without a subtype is an error, not a crash" do
+      assert {:error, :bad_structure} = Blop.Structure.parse("(())")
+    end
+
+    test "7bit, 8bit and binary bytes are returned exactly" do
+      long = String.duplicate("x", 998) <> "\r\nnext"
+
+      for encoding <- ["7bit", "8bit", "binary", "7BIT", nil, "x-unknown"] do
+        assert Blop.Structure.decode(long, encoding) == long
+      end
+    end
+  end
 end

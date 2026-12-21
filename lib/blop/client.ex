@@ -258,15 +258,11 @@ defmodule Blop.Client do
           {:ok, Blop.Structure.t()} | {:error, term}
   def fetch_structure(client, sequence) do
     with {:ok, sequence} <- check_sequence(sequence),
-         {:ok, raw} <- exec_raw(client, Request.fetch(sequence, "BODYSTRUCTURE")) do
-      case Regex.run(~r/^\* \d+ FETCH \([^()"{]*?BODYSTRUCTURE /m, raw, return: :index) do
-        [{start, length}] ->
-          raw
-          |> binary_part(start + length, byte_size(raw) - start - length)
-          |> Blop.Structure.parse()
-
-        nil ->
-          {:error, :not_found}
+         {:ok, raw} <- exec_raw(client, Request.fetch(sequence, "BODYSTRUCTURE")),
+         {:ok, responses} <- Blop.Fetch.responses(raw) do
+      case Blop.Fetch.attribute(responses, "BODYSTRUCTURE") do
+        {:ok, list} when is_list(list) -> Blop.Structure.from_list(list)
+        _ -> {:error, :not_found}
       end
     end
   end
@@ -289,24 +285,11 @@ defmodule Blop.Client do
   def fetch_section(client, sequence, section) do
     with {:ok, section} <- check_section(section),
          {:ok, sequence} <- check_sequence(sequence),
-         {:ok, raw} <- exec_raw(client, Request.fetch(sequence, "BODY.PEEK[#{section}]")) do
-      case Regex.run(
-             ~r/^\* \d+ FETCH \([^()"{]*?BODY\[#{Regex.escape(section)}\] \{(\d+)\}\r\n/im,
-             raw,
-             return: :index
-           ) do
-        [{start, length}, {size_start, size_length}] ->
-          size = raw |> binary_part(size_start, size_length) |> String.to_integer()
-          offset = start + length
-
-          if offset + size <= byte_size(raw) do
-            {:ok, binary_part(raw, offset, size)}
-          else
-            {:error, :truncated}
-          end
-
-        nil ->
-          {:error, :not_found}
+         {:ok, raw} <- exec_raw(client, Request.fetch(sequence, "BODY.PEEK[#{section}]")),
+         {:ok, responses} <- Blop.Fetch.responses(raw) do
+      case Blop.Fetch.attribute(responses, "BODY[#{section}]") do
+        {:ok, bytes} when is_binary(bytes) -> {:ok, bytes}
+        _ -> {:error, :not_found}
       end
     end
   end
@@ -314,7 +297,10 @@ defmodule Blop.Client do
   defp check_sequence(sequence) do
     sequence = Request.sequence_set(sequence)
 
-    if Regex.match?(~r/\A(\d+|\*)(:(\d+|\*))?(,(\d+|\*)(:(\d+|\*))?)*\z/, sequence) do
+    if Regex.match?(
+         ~r/\A([1-9]\d*|\*)(:([1-9]\d*|\*))?(,([1-9]\d*|\*)(:([1-9]\d*|\*))?)*\z/,
+         sequence
+       ) do
       {:ok, sequence}
     else
       {:error, :invalid_sequence}
@@ -322,7 +308,7 @@ defmodule Blop.Client do
   end
 
   defp check_section(section) when is_binary(section) do
-    if Regex.match?(~r/\A(\d+(\.\d+)*(\.(TEXT|MIME|HEADER))?|TEXT|HEADER)\z/i, section) do
+    if Regex.match?(~r/\A([1-9]\d*(\.[1-9]\d*)*(\.(TEXT|MIME|HEADER))?|TEXT|HEADER)\z/i, section) do
       {:ok, String.upcase(section)}
     else
       {:error, :invalid_section}
@@ -522,7 +508,7 @@ defmodule Blop.Client do
   end
 
   defp imap_receive(%{conn: conn, timeout: timeout}, req) do
-    case assemble_msg(conn, req.tag, timeout, [], "") do
+    case assemble_msg(conn, req.tag, timeout, [], %{line: "", skip: 0}) do
       {:ok, _} = ok ->
         ok
 
@@ -533,51 +519,48 @@ defmodule Blop.Client do
     end
   end
 
-  # Only the unfinished last line can start the tagged reply, so each chunk is
-  # checked together with that line instead of with everything received so far.
-  defp assemble_msg(conn, tag, timeout, chunks, tail) do
+  # The tagged reply is only looked for at the start of a line outside literals: a `{n}` at the
+  # end of a line announces n bytes of data, which may hold anything, even a line that starts
+  # with the tag.
+  defp assemble_msg(conn, tag, timeout, chunks, scan) do
     with {:ok, chunk} <- Socket.recv(conn, timeout) do
       Logger.debug("<<<\n#{chunk}")
 
       chunks = [chunk | chunks]
-      window = tail <> chunk
 
-      if complete?(window, tag) do
-        {:ok, chunks |> Enum.reverse() |> IO.iodata_to_binary()}
-      else
-        assemble_msg(conn, tag, timeout, chunks, last_line(window))
+      case scan_reply(chunk, tag <> " ", scan) do
+        :done -> {:ok, chunks |> Enum.reverse() |> IO.iodata_to_binary()}
+        {:more, scan} -> assemble_msg(conn, tag, timeout, chunks, scan)
       end
     end
   end
 
-  defp last_line(data) do
-    case :binary.matches(data, "\n") do
-      [] ->
-        data
+  defp scan_reply("", _tag_part, scan), do: {:more, scan}
 
-      matches ->
-        {pos, _} = List.last(matches)
-        binary_part(data, pos + 1, byte_size(data) - pos - 1)
-    end
+  defp scan_reply(data, tag_part, %{skip: skip} = scan) when skip > 0 do
+    taken = min(skip, byte_size(data))
+    rest = binary_part(data, taken, byte_size(data) - taken)
+    scan_reply(rest, tag_part, %{scan | skip: skip - taken})
   end
 
-  defp complete?(message, tag) do
-    tag_part = tag <> " "
+  defp scan_reply(data, tag_part, %{line: line} = scan) do
+    case :binary.split(data, "\n") do
+      [partial] ->
+        {:more, %{scan | line: line <> partial}}
 
-    :binary.matches(message, tag_part)
-    |> Enum.any?(fn {pos, len} ->
-      # Check if it's start of line
-      is_start = pos == 0 or :binary.at(message, pos - 1) == 10
+      [rest_of_line, rest] ->
+        line = line <> rest_of_line <> "\n"
 
-      if is_start do
-        # Check if line is terminated
-        match?(
-          {_, _},
-          :binary.match(message, "\r\n", scope: {pos + len, byte_size(message) - (pos + len)})
-        )
-      else
-        false
-      end
-    end)
+        cond do
+          String.starts_with?(line, tag_part) ->
+            :done
+
+          match = Regex.run(~r/\{(\d+)\+?\}\r\n\z/, line) ->
+            scan_reply(rest, tag_part, %{line: "", skip: String.to_integer(Enum.at(match, 1))})
+
+          true ->
+            scan_reply(rest, tag_part, %{line: "", skip: 0})
+        end
+    end
   end
 end

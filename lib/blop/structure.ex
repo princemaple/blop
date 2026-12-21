@@ -57,12 +57,19 @@ defmodule Blop.Structure do
   """
   @spec parse(binary) :: {:ok, t} | {:error, term}
   def parse(binary) when is_binary(binary) do
-    case read(skip_space(binary)) do
+    case Blop.SExp.read(Blop.SExp.skip_space(binary)) do
       {:ok, list, _rest} when is_list(list) -> build(list, nil, true)
       {:ok, _, _} -> {:error, :not_a_list}
       {:error, _} = error -> error
     end
   end
+
+  @doc """
+  Build the tree from an already read `BODYSTRUCTURE` list.
+  """
+  @spec from_list(term) :: {:ok, t} | {:error, term}
+  def from_list(list) when is_list(list), do: build(list, nil, true)
+  def from_list(_), do: {:error, :not_a_list}
 
   @doc """
   Return the leaf parts of a structure in order.
@@ -78,67 +85,26 @@ defmodule Blop.Structure do
   returned unchanged. The result is not converted from the part's charset.
   """
   @spec decode(binary, String.t() | nil) :: binary
-  def decode(bytes, nil), do: bytes
-  def decode(bytes, encoding), do: Mail.Encoder.decode(bytes, encoding)
+  def decode(bytes, encoding) when is_binary(encoding) do
+    case String.downcase(encoding) do
+      decoded when decoded in ["base64", "quoted-printable"] ->
+        Mail.Encoder.decode(bytes, decoded)
 
-  defp read(<<"(", rest::binary>>), do: read_list(skip_space(rest), [])
-
-  defp read(<<"\"", rest::binary>>), do: read_quoted(rest, [])
-
-  defp read(<<"{", rest::binary>>) do
-    with [size, after_size] <- :binary.split(rest, "}"),
-         {n, ""} <- Integer.parse(size),
-         <<"\r\n", data::binary-size(^n), tail::binary>> <- after_size do
-      {:ok, data, tail}
-    else
-      _ -> {:error, :bad_literal}
+      _identity ->
+        bytes
     end
   end
 
-  defp read(""), do: {:error, :unexpected_end}
-
-  defp read(binary) do
-    case Regex.run(~r/\A[^\s()"{]+/, binary) do
-      [atom] ->
-        rest = binary_part(binary, byte_size(atom), byte_size(binary) - byte_size(atom))
-        {:ok, atom(atom), rest}
-
-      nil ->
-        {:error, {:unexpected, binary_part(binary, 0, min(byte_size(binary), 20))}}
-    end
-  end
-
-  defp atom(atom) do
-    cond do
-      String.upcase(atom) == "NIL" -> nil
-      Regex.match?(~r/\A\d+\z/, atom) -> String.to_integer(atom)
-      true -> atom
-    end
-  end
-
-  defp read_list(<<")", rest::binary>>, acc), do: {:ok, Enum.reverse(acc), rest}
-  defp read_list("", _acc), do: {:error, :unexpected_end}
-
-  defp read_list(binary, acc) do
-    with {:ok, value, rest} <- read(binary) do
-      read_list(skip_space(rest), [value | acc])
-    end
-  end
-
-  defp read_quoted(<<"\\", char, rest::binary>>, acc), do: read_quoted(rest, [char | acc])
-
-  defp read_quoted(<<"\"", rest::binary>>, acc),
-    do: {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), rest}
-
-  defp read_quoted(<<char, rest::binary>>, acc), do: read_quoted(rest, [char | acc])
-  defp read_quoted("", _acc), do: {:error, :unexpected_end}
-
-  defp skip_space(<<char, rest::binary>>) when char in [?\s, ?\t, ?\r, ?\n], do: skip_space(rest)
-  defp skip_space(binary), do: binary
+  def decode(bytes, _encoding), do: bytes
 
   defp build([first | _] = list, section, _top?) when is_list(first) do
-    {parts, [subtype | extension]} = Enum.split_while(list, &is_list/1)
+    case Enum.split_while(list, &is_list/1) do
+      {parts, [subtype | extension]} -> build_multipart(parts, subtype, extension, section)
+      {_parts, []} -> {:error, :bad_structure}
+    end
+  end
 
+  defp build_multipart(parts, subtype, extension, section) do
     children =
       parts
       |> Enum.with_index(1)

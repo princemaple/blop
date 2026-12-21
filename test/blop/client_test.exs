@@ -487,4 +487,104 @@ defmodule Blop.ClientTest do
       refute_receive {:server_received, _}, 50
     end
   end
+
+  describe "fetch replies" do
+    setup do
+      {task, _server} = new_client(timeout: 200)
+      {:ok, client} = Task.await(task)
+      Agent.update(client, &Map.put(&1, :logged_in, true))
+      {:ok, client: client}
+    end
+
+    test "a line that looks like the tagged reply inside a literal does not end the reply",
+         %{client: client} do
+      task = Task.async(fn -> Client.fetch_section(client, 1, "2") end)
+      assert_receive {:server_received, cmd}
+      [tag, _] = String.split(cmd, " ", parts: 2)
+      bytes = "start\r\n#{tag} OK fake\r\nrest\r\n#{tag} NO fake\r\n"
+
+      # the first chunk ends right after the fake tagged line
+      assert_receive {:server_get_reply, caller}
+
+      send(
+        caller,
+        {:socket_reply, "* 1 FETCH (BODY[2] {#{byte_size(bytes)}}\r\nstart\r\n#{tag} OK fake\r\n"}
+      )
+
+      assert_receive {:server_get_reply, caller}
+      send(caller, {:socket_reply, "rest\r\n#{tag} NO fake\r\n)\r\n#{tag} OK done\r\n"})
+
+      assert {:ok, ^bytes} = Task.await(task)
+    end
+
+    test "the same literal with a chunk boundary inside the fake tagged line", %{client: client} do
+      task = Task.async(fn -> Client.fetch_section(client, 1, "2") end)
+      assert_receive {:server_received, cmd}
+      [tag, _] = String.split(cmd, " ", parts: 2)
+      bytes = "ab\r\n#{tag} OK fake\r\ncd"
+
+      assert_receive {:server_get_reply, caller}
+      send(caller, {:socket_reply, "* 1 FETCH (BODY[2] {#{byte_size(bytes)}}\r\nab\r\n#{tag}"})
+      assert_receive {:server_get_reply, caller}
+      send(caller, {:socket_reply, " OK fake\r\n"})
+      assert_receive {:server_get_reply, caller}
+      send(caller, {:socket_reply, "cd)\r\n#{tag} OK done\r\n"})
+
+      assert {:ok, ^bytes} = Task.await(task)
+    end
+
+    test "attributes may come before the requested one", %{client: client} do
+      task = Task.async(fn -> Client.fetch_section(client, 1, "1") end)
+
+      reply_to_next(fn tag ->
+        "* 1 FETCH (FLAGS (\\Seen) INTERNALDATE \"17-Jul-1996 02:44:25 -0700\" UID 4 BODY[1] {5}\r\nhello)\r\n" <>
+          "#{tag} OK done\r\n"
+      end)
+
+      assert {:ok, "hello"} = Task.await(task)
+    end
+
+    test "a quoted section value is accepted, and empty is not NIL", %{client: client} do
+      quoted = Task.async(fn -> Client.fetch_section(client, 1, "1") end)
+      reply_to_next(fn tag -> "* 1 FETCH (BODY[1] \"he\\\"llo\")\r\n#{tag} OK done\r\n" end)
+      assert {:ok, ~s(he"llo)} = Task.await(quoted)
+
+      empty = Task.async(fn -> Client.fetch_section(client, 1, "1") end)
+      reply_to_next(fn tag -> "* 1 FETCH (BODY[1] \"\")\r\n#{tag} OK done\r\n" end)
+      assert {:ok, ""} = Task.await(empty)
+
+      nil_value = Task.async(fn -> Client.fetch_section(client, 1, "1") end)
+      reply_to_next(fn tag -> "* 1 FETCH (BODY[1] NIL)\r\n#{tag} OK done\r\n" end)
+      assert {:error, :not_found} = Task.await(nil_value)
+    end
+
+    test "the structure is found after other attributes and in any case", %{client: client} do
+      task = Task.async(fn -> Client.fetch_structure(client, 1) end)
+
+      reply_to_next(fn tag ->
+        "* 1 FETCH (FLAGS (\\Seen) bodystructure (\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"7BIT\" 5 1))\r\n" <>
+          "#{tag} OK done\r\n"
+      end)
+
+      assert {:ok, %{type: "text", section: "1", encoding: "7bit"}} = Task.await(task)
+    end
+
+    test "an unrelated FETCH line before the answer is skipped", %{client: client} do
+      task = Task.async(fn -> Client.fetch_section(client, 2, "1") end)
+
+      reply_to_next(fn tag ->
+        "* 1 FETCH (FLAGS (\\Seen))\r\n* 2 FETCH (BODY[1] {2}\r\nhi)\r\n#{tag} OK done\r\n"
+      end)
+
+      assert {:ok, "hi"} = Task.await(task)
+    end
+
+    test "zero is not a message or part number", %{client: client} do
+      assert {:error, :invalid_sequence} = Client.fetch_section(client, "0", "1")
+      assert {:error, :invalid_sequence} = Client.fetch_structure(client, "1,0")
+      assert {:error, :invalid_section} = Client.fetch_section(client, 1, "0.1")
+      assert {:error, :invalid_section} = Client.fetch_section(client, 1, "1.0")
+      refute_receive {:server_received, _}, 50
+    end
+  end
 end

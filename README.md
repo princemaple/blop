@@ -60,7 +60,11 @@ Read the MIME tree of a message and download a single part instead of the whole 
 ```elixir
 {:ok, structure} = Client.fetch_structure(client, 1)
 
-[text, html, attachment] = Blop.Structure.flatten(structure)
+attachment =
+  structure
+  |> Blop.Structure.flatten()
+  |> Enum.find(&match?({"attachment", _}, &1.disposition))
+
 # attachment.section => "2", attachment.encoding => "base64"
 # attachment.disposition => {"attachment", %{"filename" => "report.pdf"}}
 

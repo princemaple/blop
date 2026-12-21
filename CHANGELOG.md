@@ -20,6 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fetching `BODY[TEXT]` or a numbered part with `Client.exec/2` no longer raises. The reply is
   `{:body_section, section, bytes}` instead of a parsed message, and `Client.fetch/3` skips it.
+- A message part (or any literal) that contains a line starting with the command's tag, such as
+  `EX7 OK`, no longer ends the reply early. The tagged line is only looked for outside `{n}`
+  literals, so the rest of the data no longer leaks into the next command's reply.
+- `Structure.decode/2` returns `7bit`, `8bit` and `binary` bytes unchanged; the `Mail` decoder
+  dropped the line break after 998 bytes.
+- `Structure.parse/1` returns `{:error, :bad_structure}` for a multipart without a subtype instead
+  of raising.
+- `fetch_structure/2` and `fetch_section/3` read the FETCH reply as an s-expression: other
+  attributes (`FLAGS`, `UID`, `INTERNALDATE`) may come first, the section value may be a quoted
+  string, and the keywords are case-insensitive. Message and part numbers must be at least 1.
 
 ## [0.3.2] - 2026-12-21
 
