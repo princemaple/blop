@@ -391,15 +391,20 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
       assert [_] = Client.fetch(client, "1", "FLAGS")
     end
 
-    @tag skip:
-           "BUG: Response.extract_msg_att/1 has no clause for BODY[TEXT] / BODY[1] style sections " <>
-             "with a literal that is not a whole message, nor for UID, so these crash"
-    test "fetch of BODY[TEXT] and UID does not crash" do
+    test "fetch of BODY[TEXT] does not crash and returns no message" do
       folder = uniq("TextSection")
       {_user, client} = client_with_folder(folder)
       {:ok, _} = Client.append(client, folder, raw_message("x", "y"))
       Client.select(client, folder)
-      assert [_] = Client.fetch(client, "1", "BODY.PEEK[TEXT]")
+      assert [] = Client.fetch(client, "1", "BODY.PEEK[TEXT]")
+    end
+
+    @tag skip: "BUG: Response.extract_msg_att/1 has no clause for UID, so it crashes"
+    test "fetch of UID does not crash" do
+      folder = uniq("UidItem")
+      {_user, client} = client_with_folder(folder)
+      {:ok, _} = Client.append(client, folder, raw_message("x", "y"))
+      Client.select(client, folder)
       assert [_] = Client.fetch(client, "1", "(UID BODY.PEEK[])")
     end
 

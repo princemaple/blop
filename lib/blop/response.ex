@@ -1,6 +1,9 @@
 defmodule Blop.Response do
   @moduledoc ~S"""
   Extract response info returned by the IMAP server and convert them to a structured format
+
+  A `BODY[<n>]` or `BODY[TEXT]` literal is a piece of a message, not a message, and is returned as
+  `{:body_section, section, bytes}` with the bytes untouched.
   """
 
   def extract({:ok, [response: response], "", _, _, _}) do
@@ -119,8 +122,14 @@ defmodule Blop.Response do
     parse_message(body)
   end
 
-  defp extract_msg_att(["BODY", _section, {:literal, [_number, body]}]) do
-    parse_message(body)
+  defp extract_msg_att(["BODY", section, {:literal, [_number, body]}]) do
+    name = section_name(section)
+
+    if Regex.match?(~r/\A(\d+(\.\d+)*(\.TEXT)?|TEXT)\z/i, name) do
+      {:body_section, name, body}
+    else
+      parse_message(body)
+    end
   end
 
   defp extract_msg_att(["FLAGS" | flags]) do
@@ -151,6 +160,15 @@ defmodule Blop.Response do
   defp extract_msg_att(["ENVELOPE", {:envelope, envelope}]) do
     {:envelope, envelope}
   end
+
+  defp section_name(section) do
+    section |> section_text() |> String.trim_leading("[") |> String.trim_trailing("]")
+  end
+
+  defp section_text(text) when is_binary(text), do: text
+  defp section_text({_name, value}) when is_integer(value), do: Integer.to_string(value)
+  defp section_text({_name, children}), do: section_text(children)
+  defp section_text(list) when is_list(list), do: Enum.map_join(list, &section_text/1)
 
   defp extract_mbx_flags(flags) do
     Enum.map(flags, &extract_mbx_flag/1)

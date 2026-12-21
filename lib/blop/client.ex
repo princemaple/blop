@@ -242,6 +242,114 @@ defmodule Blop.Client do
   end
 
   @doc """
+  Fetch the MIME tree of one message without downloading its body.
+
+  `sequence` is a message number or a sequence set such as `"3"` or `"1:5"`; for a set only the
+  first message's structure is returned. See `Blop.Structure` for the shape of the result. Use
+  `fetch_section/3` with the `:section` of a part to download it.
+
+  Returns `{:error, :not_logged_in}` before login, `{:error, :not_found}` when no message matches,
+  `{:error, {"NO" | "BAD", text}}` when the server refuses and `{:error, :invalid_sequence}` for a
+  malformed sequence.
+
+      {:ok, structure} = Client.fetch_structure(client, 1)
+  """
+  @spec fetch_structure(pid(), pos_integer() | String.t()) ::
+          {:ok, Blop.Structure.t()} | {:error, term}
+  def fetch_structure(client, sequence) do
+    with {:ok, sequence} <- check_sequence(sequence),
+         {:ok, raw} <- exec_raw(client, Request.fetch(sequence, "BODYSTRUCTURE")),
+         {:ok, responses} <- Blop.Fetch.responses(raw) do
+      case Blop.Fetch.attribute(responses, "BODYSTRUCTURE") do
+        {:ok, list} when is_list(list) -> Blop.Structure.from_list(list)
+        _ -> {:error, :not_found}
+      end
+    end
+  end
+
+  @doc """
+  Download one part of a message with `BODY.PEEK[section]`, which does not set `\\Seen`.
+
+  `section` is a part number from `Blop.Structure` such as `"1.2"`, optionally followed by `.MIME`,
+  `.HEADER` or `.TEXT`, or just `"TEXT"` or `"HEADER"`. The bytes are returned exactly as the server
+  sent them, still in the part's transfer encoding; decode them with `Blop.Structure.decode/2`.
+
+  Returns `{:error, :invalid_section}` or `{:error, :invalid_sequence}` without contacting the
+  server when an argument is malformed, and `{:error, :not_found}` when the server has no such
+  part. `sequence` must select one message.
+
+      {:ok, bytes} = Client.fetch_section(client, 1, "2")
+  """
+  @spec fetch_section(pid(), pos_integer() | String.t(), String.t()) ::
+          {:ok, binary} | {:error, term}
+  def fetch_section(client, sequence, section) do
+    with {:ok, section} <- check_section(section),
+         {:ok, sequence} <- check_sequence(sequence),
+         {:ok, raw} <- exec_raw(client, Request.fetch(sequence, "BODY.PEEK[#{section}]")),
+         {:ok, responses} <- Blop.Fetch.responses(raw) do
+      case Blop.Fetch.attribute(responses, "BODY[#{section}]") do
+        {:ok, bytes} when is_binary(bytes) -> {:ok, bytes}
+        _ -> {:error, :not_found}
+      end
+    end
+  end
+
+  defp check_sequence(sequence) do
+    sequence = Request.sequence_set(sequence)
+
+    if Regex.match?(
+         ~r/\A([1-9]\d*|\*)(:([1-9]\d*|\*))?(,([1-9]\d*|\*)(:([1-9]\d*|\*))?)*\z/,
+         sequence
+       ) do
+      {:ok, sequence}
+    else
+      {:error, :invalid_sequence}
+    end
+  end
+
+  defp check_section(section) when is_binary(section) do
+    if Regex.match?(~r/\A([1-9]\d*(\.[1-9]\d*)*(\.(TEXT|MIME|HEADER))?|TEXT|HEADER)\z/i, section) do
+      {:ok, String.upcase(section)}
+    else
+      {:error, :invalid_section}
+    end
+  end
+
+  defp check_section(_), do: {:error, :invalid_section}
+
+  # Replies the ABNF grammar cannot parse (nested BODYSTRUCTURE) or that are not messages (a part)
+  # are cut out of the raw reply by the callers.
+  defp exec_raw(client_agent, %Request{} = req) do
+    with true <- Agent.get(client_agent, & &1.logged_in) || {:error, :not_logged_in} do
+      client =
+        Agent.get_and_update(
+          client_agent,
+          &{&1, %{&1 | tag_number: &1.tag_number + 1}}
+        )
+
+      req = %{req | tag: "EX#{client.tag_number}"}
+
+      imap_send(client, req)
+
+      with {:ok, raw} <- imap_receive(client, req) do
+        tagged_status(raw, req.tag)
+      end
+    end
+  end
+
+  defp tagged_status(raw, tag) do
+    # a literal can contain a line that looks tagged, the real one is the last
+    case ~r/^#{Regex.escape(tag)} (OK|NO|BAD)(?: ([^\r]*))?\r$/m
+         |> Regex.scan(raw)
+         |> List.last() do
+      [_, "OK" | _] -> {:ok, raw}
+      [_, status, text] -> {:error, {status, text}}
+      [_, status] -> {:error, {status, ""}}
+      nil -> {:error, :bad_reply}
+    end
+  end
+
+  @doc """
   Append a message to a mailbox.
   """
   def append(client, mailbox, content, flags \\ [], datetime \\ nil) do
@@ -400,7 +508,7 @@ defmodule Blop.Client do
   end
 
   defp imap_receive(%{conn: conn, timeout: timeout}, req) do
-    case assemble_msg(conn, req.tag, timeout, [], "") do
+    case assemble_msg(conn, req.tag, timeout, [], %{line: "", skip: 0}) do
       {:ok, _} = ok ->
         ok
 
@@ -411,51 +519,48 @@ defmodule Blop.Client do
     end
   end
 
-  # Only the unfinished last line can start the tagged reply, so each chunk is
-  # checked together with that line instead of with everything received so far.
-  defp assemble_msg(conn, tag, timeout, chunks, tail) do
+  # The tagged reply is only looked for at the start of a line outside literals: a `{n}` at the
+  # end of a line announces n bytes of data, which may hold anything, even a line that starts
+  # with the tag.
+  defp assemble_msg(conn, tag, timeout, chunks, scan) do
     with {:ok, chunk} <- Socket.recv(conn, timeout) do
       Logger.debug("<<<\n#{chunk}")
 
       chunks = [chunk | chunks]
-      window = tail <> chunk
 
-      if complete?(window, tag) do
-        {:ok, chunks |> Enum.reverse() |> IO.iodata_to_binary()}
-      else
-        assemble_msg(conn, tag, timeout, chunks, last_line(window))
+      case scan_reply(chunk, tag <> " ", scan) do
+        :done -> {:ok, chunks |> Enum.reverse() |> IO.iodata_to_binary()}
+        {:more, scan} -> assemble_msg(conn, tag, timeout, chunks, scan)
       end
     end
   end
 
-  defp last_line(data) do
-    case :binary.matches(data, "\n") do
-      [] ->
-        data
+  defp scan_reply("", _tag_part, scan), do: {:more, scan}
 
-      matches ->
-        {pos, _} = List.last(matches)
-        binary_part(data, pos + 1, byte_size(data) - pos - 1)
-    end
+  defp scan_reply(data, tag_part, %{skip: skip} = scan) when skip > 0 do
+    taken = min(skip, byte_size(data))
+    rest = binary_part(data, taken, byte_size(data) - taken)
+    scan_reply(rest, tag_part, %{scan | skip: skip - taken})
   end
 
-  defp complete?(message, tag) do
-    tag_part = tag <> " "
+  defp scan_reply(data, tag_part, %{line: line} = scan) do
+    case :binary.split(data, "\n") do
+      [partial] ->
+        {:more, %{scan | line: line <> partial}}
 
-    :binary.matches(message, tag_part)
-    |> Enum.any?(fn {pos, len} ->
-      # Check if it's start of line
-      is_start = pos == 0 or :binary.at(message, pos - 1) == 10
+      [rest_of_line, rest] ->
+        line = line <> rest_of_line <> "\n"
 
-      if is_start do
-        # Check if line is terminated
-        match?(
-          {_, _},
-          :binary.match(message, "\r\n", scope: {pos + len, byte_size(message) - (pos + len)})
-        )
-      else
-        false
-      end
-    end)
+        cond do
+          String.starts_with?(line, tag_part) ->
+            :done
+
+          match = Regex.run(~r/\{(\d+)\+?\}\r\n\z/, line) ->
+            scan_reply(rest, tag_part, %{line: "", skip: String.to_integer(Enum.at(match, 1))})
+
+          true ->
+            scan_reply(rest, tag_part, %{line: "", skip: 0})
+        end
+    end
   end
 end
