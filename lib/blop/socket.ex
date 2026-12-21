@@ -4,8 +4,12 @@ defmodule Blop.Socket do
   """
 
   @doc false
-  def connect(socket_module, host, port, opts) do
-    socket_module.connect(host, port, opts)
+  def connect(socket_module, host, port, opts, timeout \\ :infinity) do
+    if exported?(socket_module, :connect, 4) do
+      socket_module.connect(host, port, opts, timeout)
+    else
+      socket_module.connect(host, port, opts)
+    end
   end
 
   @doc false
@@ -19,7 +23,24 @@ defmodule Blop.Socket do
   end
 
   @doc false
-  def recv({socket_module, conn}) do
-    socket_module.recv(conn, 0)
+  def recv({socket_module, conn}, timeout \\ :infinity) do
+    if exported?(socket_module, :recv, 3) do
+      socket_module.recv(conn, 0, timeout)
+    else
+      socket_module.recv(conn, 0)
+    end
+  end
+
+  @doc false
+  def close({socket_module, conn}) do
+    if exported?(socket_module, :close, 1) do
+      socket_module.close(conn)
+    else
+      :ok
+    end
+  end
+
+  defp exported?(module, function, arity) do
+    Code.ensure_loaded?(module) and function_exported?(module, function, arity)
   end
 end

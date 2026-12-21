@@ -9,7 +9,8 @@ defmodule Blop.Client do
     selected_mailbox: nil,
     mailboxes: [],
     logged_in: false,
-    tag_number: 1
+    tag_number: 1,
+    timeout: 30_000
   ]
 
   @moduledoc """
@@ -34,6 +35,12 @@ defmodule Blop.Client do
   - `:socket_module` - The socket module to use. Default is `:ssl`.
   - `:login` - A tuple with the username and password. This will be used to log in automatically
     after the client is created. Users can also call `Client.login/3` manually.
+  - `:timeout` - Milliseconds to wait for the server when connecting and for each reply.
+    Default is 30_000. Pass `:infinity` to wait forever.
+
+  Returns `{:ok, client}`, or `{:error, reason}` when the connection, the greeting or the
+  automatic login fails. After a timeout or a closed connection the socket is closed and
+  further commands return `{:error, :closed}`.
 
   Connection options:
 
@@ -64,23 +71,46 @@ defmodule Blop.Client do
           Map.get(opts, other, [])
       end
 
-    {:ok, conn} = Socket.connect(socket_module, to_charlist(host), port, conn_opts)
-    conn = {socket_module, conn}
+    timeout = Map.get(opts, :timeout, 30_000)
 
-    Agent.start_link(fn ->
-      %Client{conn: conn, capability: imap_receive_raw(conn)}
-    end)
-    |> tap(fn
-      {:ok, client} ->
-        with {username, password} <- Map.get(opts, :login),
-             :ok <- __MODULE__.login(client, username, password) do
+    with {:ok, conn} <- Socket.connect(socket_module, to_charlist(host), port, conn_opts, timeout),
+         conn = {socket_module, conn},
+         {:ok, capability} <- receive_greeting(conn, timeout),
+         {:ok, client} <-
+           Agent.start_link(fn ->
+             %Client{conn: conn, capability: capability, timeout: timeout}
+           end) do
+      case Map.get(opts, :login) do
+        {username, password} ->
+          case __MODULE__.login(client, username, password) do
+            :ok ->
+              {:ok, client}
+
+            {:error, reason} ->
+              Socket.close(conn)
+              Agent.stop(client)
+              {:error, reason}
+          end
+
+        nil ->
           {:ok, client}
-        end
+      end
+    else
+      {:error, reason} ->
+        Logger.error("Failed to create IMAP client: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp receive_greeting(conn, timeout) do
+    case Socket.recv(conn, timeout) do
+      {:ok, message} ->
+        {:ok, message}
 
       {:error, reason} ->
-        Logger.error("Failed to start IMAP client agent: #{inspect(reason)}")
+        Socket.close(conn)
         {:error, reason}
-    end)
+    end
   end
 
   @doc """
@@ -117,8 +147,12 @@ defmodule Blop.Client do
         %Blop.Mailbox{name: name, delimiter: delimiter, flags: flags}
       end
     end
-    |> tap(fn mailboxes ->
-      Agent.update(client, &Map.put(&1, :mailboxes, mailboxes))
+    |> tap(fn
+      mailboxes when is_list(mailboxes) ->
+        Agent.update(client, &Map.put(&1, :mailboxes, mailboxes))
+
+      _error ->
+        :ok
     end)
   end
 
@@ -255,22 +289,21 @@ defmodule Blop.Client do
     imap_send(client, req)
 
     # 2. Receive continuation or error
-    case Socket.recv(client.conn) do
+    case Socket.recv(client.conn, client.timeout) do
       {:ok, "+" <> _} ->
         # 3. Send content
         imap_send_raw(client.conn, content <> "\r\n")
 
         # 4. Receive final response
-        imap_receive(client, req)
-        |> Parser.response()
-        |> Response.extract()
+        receive_response(client, req)
 
       {:ok, other} ->
         # Could be an error or unexpected response
         Logger.error("Unexpected response during APPEND: #{inspect(other)}")
         {:error, other}
 
-      error ->
+      {:error, _} = error ->
+        Socket.close(client.conn)
         error
     end
   end
@@ -297,27 +330,32 @@ defmodule Blop.Client do
     imap_send(client, req)
 
     # 2. Receive continuation
-    case Socket.recv(client.conn) do
+    case Socket.recv(client.conn, client.timeout) do
       {:ok, "+" <> _} ->
-        # 3. Wait for update (blocking)
-        {:ok, update_data} = Socket.recv(client.conn)
+        # 3. Wait for update (blocking, an idle connection can be quiet for long)
+        with {:ok, update_data} <- Socket.recv(client.conn, :infinity) do
+          # 4. Send DONE
+          imap_send_raw(client.conn, "DONE\r\n")
 
-        # 4. Send DONE
-        imap_send_raw(client.conn, "DONE\r\n")
-
-        # 5. Receive final tagged response
-        tag_resp = imap_receive(client, req)
-
-        # 6. Combine and parse
-        (update_data <> tag_resp)
-        |> Parser.response()
-        |> Response.extract()
+          # 5. Receive final tagged response
+          with {:ok, tag_resp} <- imap_receive(client, req) do
+            # 6. Combine and parse
+            (update_data <> tag_resp)
+            |> Parser.response()
+            |> Response.extract()
+          end
+        else
+          {:error, _} = error ->
+            Socket.close(client.conn)
+            error
+        end
 
       {:ok, other} ->
         Logger.error("Unexpected response during IDLE: #{inspect(other)}")
         {:error, other}
 
-      error ->
+      {:error, _} = error ->
+        Socket.close(client.conn)
         error
     end
   end
@@ -336,9 +374,15 @@ defmodule Blop.Client do
 
     imap_send(client, req)
 
-    imap_receive(client, req)
-    |> Parser.response()
-    |> Response.extract()
+    receive_response(client, req)
+  end
+
+  defp receive_response(client, req) do
+    with {:ok, message} <- imap_receive(client, req) do
+      message
+      |> Parser.response()
+      |> Response.extract()
+    end
   end
 
   defp imap_send(%{conn: conn}, req) do
@@ -347,24 +391,51 @@ defmodule Blop.Client do
   end
 
   defp imap_send_raw(conn, message) do
-    Logger.debug(">>> #{message}")
+    Logger.debug(">>> #{redact(message)}")
     Socket.send(conn, message)
   end
 
-  defp imap_receive(%{conn: conn}, req) do
-    assemble_msg(conn, req.tag)
+  defp redact(message) do
+    Regex.replace(~r/^(\S+ LOGIN \S+) .*$/im, message, "\\1 [REDACTED]")
   end
 
-  defp assemble_msg(conn, tag) do
-    {:ok, message} = Socket.recv(conn)
+  defp imap_receive(%{conn: conn, timeout: timeout}, req) do
+    case assemble_msg(conn, req.tag, timeout, [], "") do
+      {:ok, _} = ok ->
+        ok
 
-    Logger.debug("<<<\n#{message}")
+      {:error, _} = error ->
+        # a late reply would be read as the answer to the next command
+        Socket.close(conn)
+        error
+    end
+  end
 
-    # TODO: improve this part with Stream or something
-    if complete?(message, tag) do
-      message
-    else
-      message <> assemble_msg(conn, tag)
+  # Only the unfinished last line can start the tagged reply, so each chunk is
+  # checked together with that line instead of with everything received so far.
+  defp assemble_msg(conn, tag, timeout, chunks, tail) do
+    with {:ok, chunk} <- Socket.recv(conn, timeout) do
+      Logger.debug("<<<\n#{chunk}")
+
+      chunks = [chunk | chunks]
+      window = tail <> chunk
+
+      if complete?(window, tag) do
+        {:ok, chunks |> Enum.reverse() |> IO.iodata_to_binary()}
+      else
+        assemble_msg(conn, tag, timeout, chunks, last_line(window))
+      end
+    end
+  end
+
+  defp last_line(data) do
+    case :binary.matches(data, "\n") do
+      [] ->
+        data
+
+      matches ->
+        {pos, _} = List.last(matches)
+        binary_part(data, pos + 1, byte_size(data) - pos - 1)
     end
   end
 
@@ -386,10 +457,5 @@ defmodule Blop.Client do
         false
       end
     end)
-  end
-
-  defp imap_receive_raw(conn) do
-    {:ok, message} = Socket.recv(conn)
-    message
   end
 end
