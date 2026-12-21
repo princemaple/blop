@@ -78,7 +78,7 @@ defmodule Blop.Request do
     s |> Enum.map(&sequence_set/1) |> Enum.join(",")
   end
 
-  def sequence_set(%Range{first: first, last: last}) do
+  def sequence_set(%Range{first: first, last: last, step: step}) when step in [1, -1] do
     "#{first}:#{last}"
   end
 
