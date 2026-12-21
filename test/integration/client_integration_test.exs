@@ -48,7 +48,7 @@ defmodule Blop.ClientIntegrationTest do
     assert Enum.any?(mailboxes, fn m -> m.name == "INBOX" end)
 
     # 3. Create a test mailbox for isolation
-    test_mailbox = "LifecycleTest"
+    test_mailbox = "LifecycleTest#{System.unique_integer([:positive])}"
     assert :ok = Client.create(client, test_mailbox)
     Client.list(client)
 
@@ -68,7 +68,7 @@ defmodule Blop.ClientIntegrationTest do
   end
 
   test "idle with concurrent append" do
-    mailbox_name = "IdleTest"
+    mailbox_name = "IdleTest#{System.unique_integer([:positive])}"
 
     # Client A: The one that will IDLE
     {:ok, client_a} =
@@ -113,7 +113,7 @@ defmodule Blop.ClientIntegrationTest do
     assert :ok = Client.login(client, "test@example.com", "password")
 
     # Create a test mailbox
-    mailbox_name = "MailTest"
+    mailbox_name = "MailTest#{System.unique_integer([:positive])}"
     assert :ok = Client.create(client, mailbox_name)
     Client.list(client)
     assert %Blop.Mailbox{} = Client.select(client, mailbox_name)

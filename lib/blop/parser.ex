@@ -54,7 +54,7 @@ defmodule Blop.Parser do
 
   defcombinatorp :literal_text,
                  repeat_while(ascii_char([{:not, 0}]), {:not_end_of_literal, []})
-                 |> reduce({List, :to_string, []})
+                 |> reduce({:erlang, :list_to_binary, []})
 
   defparsec :literal,
             ignore(string("{"))

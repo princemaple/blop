@@ -11,3 +11,11 @@ services:
       - "8080:8080" # API
     environment:
       - GREENMAIL_OPTS=-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled -Dgreenmail.verbose
+
+  # Authentication enabled: only alice / secret can log in (used by the rejected-login tests)
+  mail_auth:
+    image: greenmail/standalone:2.1.8
+    ports:
+      - "3144:3143" # IMAP
+    environment:
+      - GREENMAIL_OPTS=-Dgreenmail.setup.test.imap -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=alice:secret@example.com
