@@ -488,11 +488,11 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
       {_user, client} = client_with_folder(folder)
 
       raw =
-        "Subject: =?ISO-8859-1?Q?caf=E9?=\r\n" <>
+        "Subject: =?ISO-8859-1?Q?na=EFve?=\r\n" <>
           "MIME-Version: 1.0\r\n" <>
           "Content-Type: text/plain; charset=ISO-8859-1\r\n" <>
           "Content-Transfer-Encoding: quoted-printable\r\n\r\n" <>
-          "caf=E9 cr=E8me\r\n"
+          "na=EFve cr=E8me\r\n"
 
       {:ok, _} = Client.append(client, folder, raw)
       Client.select(client, folder)
@@ -500,7 +500,7 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
 
       # Blop (via Mail) decodes the transfer encoding; converting the charset is up to the caller
       assert :unicode.characters_to_binary(String.trim(fetched.body), :latin1) ==
-               "café crème"
+               "naïve crème"
 
       assert fetched.headers["content-type"] == ["text/plain", {"charset", "ISO-8859-1"}]
     end
