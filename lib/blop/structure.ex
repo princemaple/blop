@@ -104,28 +104,6 @@ defmodule Blop.Structure do
     end
   end
 
-  defp build_multipart(parts, subtype, extension, section) do
-    children =
-      parts
-      |> Enum.with_index(1)
-      |> Enum.map(fn {part, index} -> build(part, child_section(section, index), false) end)
-
-    case Enum.find(children, &match?({:error, _}, &1)) do
-      nil ->
-        {:ok,
-         %{
-           section: section,
-           type: "multipart",
-           subtype: downcase(subtype),
-           params: params(Enum.at(extension, 0)),
-           parts: Enum.map(children, fn {:ok, child} -> child end)
-         }}
-
-      error ->
-        error
-    end
-  end
-
   defp build([type, subtype, params, id, description, encoding, size | rest], section, top?) do
     type = downcase(type)
     subtype = downcase(subtype)
@@ -152,6 +130,28 @@ defmodule Blop.Structure do
   end
 
   defp build(_, _, _), do: {:error, :bad_structure}
+
+  defp build_multipart(parts, subtype, extension, section) do
+    children =
+      parts
+      |> Enum.with_index(1)
+      |> Enum.map(fn {part, index} -> build(part, child_section(section, index), false) end)
+
+    case Enum.find(children, &match?({:error, _}, &1)) do
+      nil ->
+        {:ok,
+         %{
+           section: section,
+           type: "multipart",
+           subtype: downcase(subtype),
+           params: params(Enum.at(extension, 0)),
+           parts: Enum.map(children, fn {:ok, child} -> child end)
+         }}
+
+      error ->
+        error
+    end
+  end
 
   defp child_section(nil, index), do: Integer.to_string(index)
   defp child_section(section, index), do: "#{section}.#{index}"
