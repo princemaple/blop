@@ -24,6 +24,13 @@ jobs:
         env:
           GREENMAIL_OPTS: -Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled -Dgreenmail.verbose
 
+      mail_auth:
+        image: greenmail/standalone:2.1.8
+        ports:
+          - 3144:3143
+        env:
+          GREENMAIL_OPTS: -Dgreenmail.setup.test.imap -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=alice:secret@example.com
+
     steps:
       - uses: actions/checkout@v4
       - name: Set up Elixir

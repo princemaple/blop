@@ -10,6 +10,11 @@ defmodule Blop.Response do
       {:error, {rejection, error}}
   end
 
+  # e.g. a reply with non-ASCII text, which the ABNF grammar does not accept
+  def extract({:error, reason, rest, _, _, _}) do
+    {:error, {:parse_error, reason, rest}}
+  end
+
   def extract(parts) do
     {:ok, Enum.map(parts, &extract_message_data/1)}
   end
