@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Fetching a message whose header contains bytes that are not UTF-8 (for example an unencoded GBK
+  `Subject:`) raised in `Mail.Parsers.RFC2822` since 0.3.1. The header bytes are now returned as
+  Latin-1 read as UTF-8, as before 0.3.1, and can be recovered with
+  `:unicode.characters_to_binary(string, :utf8, :latin1)`. The body keeps its original bytes.
+
 ## [0.3.1] - 2026-12-21
 
 ### Fixed
