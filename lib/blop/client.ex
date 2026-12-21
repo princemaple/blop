@@ -95,10 +95,6 @@ defmodule Blop.Client do
         nil ->
           {:ok, client}
       end
-    else
-      {:error, reason} ->
-        Logger.error("Failed to create IMAP client: #{inspect(reason)}")
-        {:error, reason}
     end
   end
 
@@ -119,10 +115,6 @@ defmodule Blop.Client do
   def login(client, username, password) do
     with {:ok, _} <- Client.exec(client, Request.login(username, password)) do
       Agent.update(client, &Map.put(&1, :logged_in, true))
-    else
-      {:error, reason} ->
-        Logger.error("Failed to log in: #{inspect(reason)}")
-        {:error, reason}
     end
   end
 
@@ -407,7 +399,6 @@ defmodule Blop.Client do
 
       {:ok, other} ->
         # Could be an error or unexpected response
-        Logger.error("Unexpected response during APPEND: #{inspect(other)}")
         {:error, other}
 
       {:error, _} = error ->
@@ -459,7 +450,6 @@ defmodule Blop.Client do
         end
 
       {:ok, other} ->
-        Logger.error("Unexpected response during IDLE: #{inspect(other)}")
         {:error, other}
 
       {:error, _} = error ->
