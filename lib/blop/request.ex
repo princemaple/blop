@@ -74,17 +74,34 @@ defmodule Blop.Request do
     to_string(s)
   end
 
+  # an empty range selects nothing, and IMAP has no way to say that
   def sequence_set(s) when is_list(s) do
-    s |> Enum.map(&sequence_set/1) |> Enum.join(",")
+    case s |> Enum.reject(&empty_range?/1) |> Enum.map(&sequence_set/1) do
+      [] -> raise ArgumentError, "cannot build a sequence set from #{inspect(s)}"
+      members -> Enum.join(members, ",")
+    end
   end
 
-  def sequence_set(%Range{first: first, last: last, step: step}) when step in [1, -1] do
+  def sequence_set(%Range{first: first, last: last, step: 1}) when first <= last do
     "#{first}:#{last}"
   end
 
-  def sequence_set(%Range{} = r) do
-    r |> Enum.to_list() |> sequence_set()
+  def sequence_set(%Range{first: first, last: last, step: -1}) when first >= last do
+    "#{first}:#{last}"
+  end
+
+  def sequence_set(%Range{} = range) do
+    case Enum.to_list(range) do
+      [] ->
+        raise ArgumentError, "cannot build a sequence set from the empty range #{inspect(range)}"
+
+      members ->
+        sequence_set(members)
+    end
   end
 
   def sequence_set(s) when is_binary(s), do: s
+
+  defp empty_range?(%Range{} = range), do: Range.size(range) == 0
+  defp empty_range?(_), do: false
 end
