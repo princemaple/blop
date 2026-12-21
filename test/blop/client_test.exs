@@ -289,6 +289,66 @@ defmodule Blop.ClientTest do
       assert {:error, _} = Task.await(task)
     end
 
+    test "a rejected login is returned to the caller and not logged" do
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          {task, _server} = new_client(login: {"user", "wrong"})
+
+          assert_receive {:server_received, cmd}
+          [tag, _] = String.split(cmd, " ", parts: 2)
+
+          assert_receive {:server_get_reply, caller}
+          send(caller, {:socket_reply, "#{tag} NO Login fail\r\n"})
+
+          assert {:error, {"NO", _}} = Task.await(task)
+        end)
+
+      assert log == ""
+    end
+
+    test "login/3 returns a rejection without logging it" do
+      {task, _server} = new_client([])
+      {:ok, client} = Task.await(task)
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          login_task = Task.async(fn -> Client.login(client, "user", "wrong") end)
+
+          assert_receive {:server_received, cmd}
+          [tag, _] = String.split(cmd, " ", parts: 2)
+
+          assert_receive {:server_get_reply, caller}
+          send(caller, {:socket_reply, "#{tag} NO Login fail\r\n"})
+
+          assert {:error, {"NO", _}} = Task.await(login_task)
+        end)
+
+      assert log == ""
+      refute Client.info(client).logged_in
+    end
+
+    test "a server that never greets is an error for the caller, not for the log" do
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          {:ok, server_pid} = start_server()
+
+          task =
+            Task.async(fn ->
+              Client.new(
+                host: "test",
+                timeout: 50,
+                socket_module: Blop.MockSocket,
+                "Elixir.Blop.MockSocket": [server_pid: server_pid]
+              )
+            end)
+
+          assert_receive {:server_get_reply, _caller}
+          assert {:error, :timeout} = Task.await(task)
+        end)
+
+      assert log == ""
+    end
+
     test "new/1 returns an error when the server never greets" do
       {:ok, server_pid} = start_server()
 

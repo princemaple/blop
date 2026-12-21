@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2026-12-21
+
+### Changed
+
+- A failure that is returned to the caller as `{:error, reason}` is no longer also written to the
+  log at error level: a rejected login (`new/1` with `:login`, `login/3`), a failed connection or
+  greeting, and an unexpected reply to `append/5` or `idle/1`. An application that reports error
+  logs, for example to Sentry, no longer gets an event for every wrong password. The raw
+  replies are still in the debug log.
+
 ## [0.4.2] - 2026-12-21
 
 ### Fixed

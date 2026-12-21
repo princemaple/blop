@@ -82,7 +82,7 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
           assert text =~ "Invalid login/password"
         end)
 
-      assert log =~ "Failed to log in"
+      refute log =~ "Failed to log in"
       refute Client.info(client).logged_in
     end
 
