@@ -9,7 +9,7 @@ IMAP Client for Elixir
 ```elixir
 def deps do
   [
-    {:blop, "~> 0.3"}
+    {:blop, "~> 0.4"}
   ]
 end
 ```
