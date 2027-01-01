@@ -369,7 +369,7 @@ defmodule Blop.ClientTimeoutTest do
     for replies <- [
           ["EX1 NO full\r\n* 5 EXISTS\r\n"],
           ["EX1 NO full\r\n* 5 EXISTS\r\n* 1 RECENT\r\n"],
-          ["EX1 NO full\r\n* 5 EX", "ISTS\r\n"],
+          ["EX1 NO full\r\n* 5 EXISTS", "\r\n"],
           [
             "EX1 NO full\r\n* 1 FETCH (BODY[1] {#{byte_size(literal)}}\r\nEX2",
             " OK not a reply\r\n)\r\n"
