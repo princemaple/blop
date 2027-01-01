@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `:timeout` now covers a whole command instead of each read, and the connection and greeting
+  together. A reply that keeps arriving at 8 KB/s or more may take longer. APPEND gets a fresh
+  timeout once the message is sent. IDLE still waits indefinitely for updates.
+- After a receive error, further commands return `{:error, :closed}` even if the socket module
+  does not implement `close/1`. This keeps a late reply from reaching the next command.
+- APPEND and IDLE accept untagged lines before the continuation or the rejection.
+- IDLE no longer sends `DONE` when the server has already ended it.
+
 ## [0.4.3] - 2026-12-21
 
 ### Changed
