@@ -363,6 +363,55 @@ defmodule Blop.ClientTimeoutTest do
     assert {:error, :closed} = Client.exec(client, Request.noop())
   end
 
+  test "updates after a rejection in the same read keep the client open" do
+    literal = "EX2 OK not a reply\r\n"
+
+    for replies <- [
+          ["EX1 NO full\r\n* 5 EXISTS\r\n"],
+          ["EX1 NO full\r\n* 5 EXISTS\r\n* 1 RECENT\r\n"],
+          ["EX1 NO full\r\n* 5 EX", "ISTS\r\n"],
+          [
+            "EX1 NO full\r\n* 1 FETCH (BODY[1] {#{byte_size(literal)}}\r\nEX2",
+            " OK not a reply\r\n)\r\n"
+          ]
+        ],
+        command <- [&Client.append(&1, "INBOX", "body"), &Client.idle/1] do
+      client = client(socket_module: ClosableSocket)
+      Enum.each(replies, &reply/1)
+      assert {:error, "EX1 NO full\r\n"} = command.(client)
+      refute_received :closed
+
+      reply("EX2 OK done\r\n")
+      assert {:ok, [{_, ["done"]}]} = Client.exec(client, Request.noop())
+    end
+  end
+
+  test "an update after a rejection that never completes closes the client" do
+    client = client(socket_module: ClosableSocket)
+    reply("EX1 NO full\r\n* 5 EX")
+    reply({:error, :timeout})
+    assert {:error, "EX1 NO full\r\n"} = Client.append(client, "INBOX", "body")
+    assert_received :closed
+    assert {:error, :closed} = Client.exec(client, Request.noop())
+  end
+
+  test "status text that ends like a literal is not one" do
+    client = client()
+    reply("* OK notice {0}\r\n+ ready\r\n")
+    reply("EX1 OK done\r\n")
+    assert {:ok, _} = Client.append(client, "INBOX", "body")
+    assert_received {:sent, "body\r\n"}
+
+    reply("* OK odd {20}\r\n+ idling\r\n")
+    reply("* 1 EXISTS\r\n")
+    reply("EX2 OK done\r\n")
+    assert {:ok, _} = Client.idle(client)
+    assert_received {:sent, "DONE\r\n"}
+
+    reply("* OK notice {20}\r\nEX3 OK done\r\n")
+    assert {:ok, _} = Client.exec(client, Request.noop())
+  end
+
   test "small chunks arriving at 8 KB/s or faster still extend the deadline" do
     client = client()
     Agent.update(client, &%{&1 | timeout: 150})

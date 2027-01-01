@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not implement `close/1`. This keeps a late reply from reaching the next command.
 - APPEND and IDLE accept untagged responses (including literals) before the continuation or the
   rejection.
+- Status text that ends in `{n}` is no longer read as the start of a literal.
 - IDLE no longer sends `DONE` when the server has already ended it.
 
 ## [0.4.3] - 2026-12-21

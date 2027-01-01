@@ -538,7 +538,8 @@ defmodule Blop.Client do
         end
 
       {:ok, other, rest} ->
-        unless rest == "" and String.starts_with?(other, command.tag <> " ") do
+        unless String.starts_with?(other, command.tag <> " ") and
+                 drain_untagged(command, rest) == :ok do
           close_client(command)
         end
 
@@ -549,18 +550,41 @@ defmodule Blop.Client do
     end
   end
 
+  # Updates may follow a rejection in the same read. The last one may still be incomplete, and its
+  # end must not be left for the next command.
+  defp drain_untagged(_command, ""), do: :ok
+
+  defp drain_untagged(command, "*" <> _ = buffer) do
+    with {:ok, line, rest} <- receive_line(command, buffer),
+         {:ok, _response, rest} <- finish_untagged(command, line, rest) do
+      drain_untagged(command, rest)
+    end
+  end
+
+  defp drain_untagged(_command, _buffer), do: {:error, :out_of_sync}
+
   defp finish_untagged(command, line, rest, chunks \\ []) do
     chunks = [line | chunks]
 
-    case Regex.run(~r/\{(\d+)\+?\}\r\n\z/, line) do
-      [_, size] ->
-        with {:ok, literal, rest} <- receive_bytes(command, rest, String.to_integer(size)),
+    case literal_size(line) do
+      nil ->
+        {:ok, Enum.reverse(chunks), rest}
+
+      size ->
+        with {:ok, literal, rest} <- receive_bytes(command, rest, size),
              {:ok, tail, rest} <- receive_line(command, rest) do
           finish_untagged(command, tail, rest, [literal | chunks])
         end
+    end
+  end
 
-      nil ->
-        {:ok, Enum.reverse(chunks), rest}
+  # Status responses end in free text, so a `{n}` there does not announce a literal.
+  defp literal_size(line) do
+    with [_, size] <- Regex.run(~r/\{(\d+)\+?\}\r\n\z/, line),
+         false <- Regex.match?(~r/\A\* (OK|NO|BAD|BYE|PREAUTH) /i, line) do
+      String.to_integer(size)
+    else
+      _ -> nil
     end
   end
 
@@ -571,7 +595,7 @@ defmodule Blop.Client do
   end
 
   defp receive_bytes(_command, buffer, count, chunks) when byte_size(buffer) >= count do
-    <<taken::binary-size(count), rest::binary>> = buffer
+    {taken, rest} = :erlang.split_binary(buffer, count)
     {:ok, Enum.reverse([taken | chunks]), rest}
   end
 
@@ -639,15 +663,10 @@ defmodule Blop.Client do
       [rest_of_line, rest] ->
         line = line <> rest_of_line <> "\n"
 
-        cond do
-          String.starts_with?(line, tag_part) ->
-            :done
-
-          match = Regex.run(~r/\{(\d+)\+?\}\r\n\z/, line) ->
-            scan_reply(rest, tag_part, %{line: "", skip: String.to_integer(Enum.at(match, 1))})
-
-          true ->
-            scan_reply(rest, tag_part, %{line: "", skip: 0})
+        if String.starts_with?(line, tag_part) do
+          :done
+        else
+          scan_reply(rest, tag_part, %{line: "", skip: literal_size(line) || 0})
         end
     end
   end
