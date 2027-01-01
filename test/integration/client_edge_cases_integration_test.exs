@@ -956,6 +956,17 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
       refute renamed in Enum.map(Client.list(client), & &1.name)
     end
 
+    test "the subject in an ENVELOPE may have quotes and backslashes" do
+      {_user, client} = login!()
+      Client.list(client)
+      subject = "Re: \"hello\" C:\\dir"
+      {:ok, _} = Client.append(client, "INBOX", raw_message(subject, "b"))
+      Client.select(client, "INBOX")
+
+      assert {:ok, [[envelope: envelope] | _]} = Client.exec(client, Request.fetch(1, "ENVELOPE"))
+      assert envelope[:env_subject] == [subject]
+    end
+
     test "a refusal with non-ASCII text is returned like any other" do
       {_user, client} = login!()
       name = "&AOk-" <> uniq("dup")

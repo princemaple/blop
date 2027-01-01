@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Status texts, quoted strings and mailbox names outside ASCII are accepted and returned as the
   server sent them. Such a reply used to be a `:parse_error`, which also made a successful login
   fail.
+- A quoted string with a quote or a backslash in it, such as the subject `Re: "hello"` in an
+  `ENVELOPE`, no longer raises `ArgumentError`.
 - A `FETCH` reply or update with a `UID` no longer raises `FunctionClauseError`. The UID is
   returned as `{:uid, number}`.
 

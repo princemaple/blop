@@ -43,13 +43,21 @@ defmodule Blop.Parser do
       "time",
       "zone"
     ],
-    skip: ["nz-number", "number", "literal", "TEXT-CHAR"],
+    skip: ["nz-number", "number", "literal", "TEXT-CHAR", "QUOTED-CHAR"],
     ignore: ["SP", "CRLF", "DQUOTE"]
 
   # The RFC allows only ASCII here, but servers send status texts and names in other encodings.
   # It matches a byte, so the text is returned as it was sent.
   defparsec :text_char,
             ascii_char([{:not, 0}, {:not, ?\r}, {:not, ?\n}])
+            |> reduce({:erlang, :list_to_binary, []})
+
+  # A quote or a backslash is sent with a backslash before it, which is not part of the text.
+  defparsec :quoted_char,
+            choice([
+              ignore(string("\\")) |> ascii_char([?", ?\\]),
+              ascii_char([{:not, 0}, {:not, ?\r}, {:not, ?\n}, {:not, ?"}, {:not, ?\\}])
+            ])
             |> reduce({:erlang, :list_to_binary, []})
 
   defparsec :number,
