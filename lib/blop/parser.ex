@@ -6,16 +6,16 @@ defmodule Blop.Parser do
   use AbnfParsec,
     abnf_file: "priv/imap.abnf",
     transform: %{
-      "text" => {:reduce, {List, :to_string, []}},
+      "text" => {:reduce, {IO, :iodata_to_binary, []}},
       "atom" => {:reduce, {List, :to_string, []}},
       "tag" => {:reduce, {List, :to_string, []}},
-      "mailbox" => {:reduce, {List, :to_string, []}},
+      "mailbox" => {:reduce, {IO, :iodata_to_binary, []}},
       "date-year" => {:reduce, {List, :to_string, []}},
       "date-day-fixed" => {:reduce, {List, :to_string, []}},
       "time" => {:reduce, {List, :to_string, []}},
       "zone" => {:reduce, {List, :to_string, []}},
-      "quoted" => {:reduce, {List, :to_string, []}},
-      "astring" => {:reduce, {List, :to_string, []}}
+      "quoted" => {:reduce, {IO, :iodata_to_binary, []}},
+      "astring" => {:reduce, {IO, :iodata_to_binary, []}}
     },
     unbox: [
       "TEXT-CHAR",
@@ -43,8 +43,14 @@ defmodule Blop.Parser do
       "time",
       "zone"
     ],
-    skip: ["nz-number", "number", "literal"],
+    skip: ["nz-number", "number", "literal", "TEXT-CHAR"],
     ignore: ["SP", "CRLF", "DQUOTE"]
+
+  # The RFC allows only ASCII here, but servers send status texts and names in other encodings.
+  # It matches a byte, so the text is returned as it was sent.
+  defparsec :text_char,
+            ascii_char([{:not, 0}, {:not, ?\r}, {:not, ?\n}])
+            |> reduce({:erlang, :list_to_binary, []})
 
   defparsec :number,
             integer(min: 1) |> unwrap_and_tag(:number)

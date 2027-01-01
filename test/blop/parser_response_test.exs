@@ -13,7 +13,7 @@ defmodule Blop.ParserResponseTest do
   end
 
   test "extract returns an error for a reply the grammar rejects" do
-    reply = "EX1 NO failed " <> <<233>> <> "\r\n"
+    reply = "EX1 UNHEARD OF\r\n"
 
     assert {:error, {:parse_error, _reason, ^reply}} =
              reply |> Parser.response() |> Response.extract()

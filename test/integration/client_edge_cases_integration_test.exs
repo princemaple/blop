@@ -956,13 +956,14 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
       refute renamed in Enum.map(Client.list(client), & &1.name)
     end
 
-    test "a reply with non-ASCII text is returned as an error instead of crashing" do
+    test "a refusal with non-ASCII text is returned like any other" do
       {_user, client} = login!()
       name = "&AOk-" <> uniq("dup")
       :ok = Client.create(client, name)
 
-      # GreenMail echoes the folder name as Latin-1, which the grammar does not accept
-      assert {:error, _} = Client.create(client, name)
+      # GreenMail echoes the folder name as Latin-1
+      assert {:error, {"NO", [text]}} = Client.create(client, name)
+      assert text =~ "already exists"
       assert {:ok, _} = Client.exec(client, Request.noop())
     end
 

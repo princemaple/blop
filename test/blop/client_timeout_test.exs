@@ -497,4 +497,35 @@ defmodule Blop.ClientTimeoutTest do
     assert_received :closed
     assert {:error, :closed} = Client.exec(client, Request.noop())
   end
+
+  test "text and names outside ASCII are returned as the server sent them" do
+    client = client()
+    latin1 = <<0xE9, ?t, 0xE9>>
+
+    for {text, n} <- Enum.with_index(["été", "登录成功", latin1, "plain"]) do
+      reply("* OK #{text}\r\nEX#{2 * n + 1} OK #{text}\r\n")
+      assert {:ok, [[^text], {_, [^text]}]} = Client.exec(client, Request.noop())
+      reply("EX#{2 * n + 2} NO [ALERT] #{text}\r\n")
+      assert {:error, {"NO", parts}} = Client.exec(client, Request.noop())
+      assert List.last(parts) == text
+    end
+
+    reply("* LIST () \"/\" \"#{latin1}\"\r\n* LIST () \"/\" \"草稿\"\r\nEX9 OK done\r\n")
+
+    assert [%{name: ^latin1, delimiter: "/"} = first, %{name: "草稿", delimiter: "/"} = second] =
+             Client.list(client)
+
+    assert Blop.Mailbox.decode_name(first) == latin1
+    assert Blop.Mailbox.decode_name(second) == "草稿"
+    assert inspect(second) =~ "草稿"
+    assert inspect(first) =~ "Blop.Mailbox"
+  end
+
+  test "login succeeds and fails with text outside ASCII" do
+    client = client()
+    reply("EX1 NO 密码错误\r\n")
+    assert {:error, {"NO", ["密码错误"]}} = Client.login(client, "user", "pass")
+    reply("EX2 OK 登录成功\r\n")
+    assert :ok = Client.login(client, "user", "pass")
+  end
 end

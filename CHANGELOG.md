@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   raise when both arrived in the same read, or was dropped after a rejected APPEND or IDLE.
 - `Client.new/1` no longer shows the password in the error for a missing `:host` or a malformed
   `:login`. Both are now an `ArgumentError`.
+- Status texts, quoted strings and mailbox names outside ASCII are accepted and returned as the
+  server sent them. Such a reply used to be a `:parse_error`, which also made a successful login
+  fail.
 - A `FETCH` reply or update with a `UID` no longer raises `FunctionClauseError`. The UID is
   returned as `{:uid, number}`.
 

@@ -102,7 +102,7 @@ defmodule Blop.WatcherTest do
   test "an update that cannot be read is reported without details" do
     watch(server())
     log_in()
-    update(idling(), "* OK \xE9t\xE9\r\n")
+    update(idling(), "* VANISHED 1:3\r\n")
     assert_receive {:blop, :updated, "INBOX", []}
     idling()
     refute_received {:blop, :disconnected, _, _}
@@ -313,7 +313,7 @@ defmodule Blop.WatcherTest do
   end
 
   test "a server that always has something to say does not cause a flood" do
-    for text <- ["* OK \xE9t\xE9\r\n", "* 4 EXISTS\r\n"] do
+    for text <- ["* VANISHED 1:3\r\n", "* 4 EXISTS\r\n"] do
       watch(server())
       log_in()
       assert_receive {:blop, :connected, _, _}
@@ -327,7 +327,7 @@ defmodule Blop.WatcherTest do
   test "a mailbox is watched when the reply to EXAMINE cannot be read" do
     watch(server())
     answer("LOGIN", &"#{&1} OK done\r\n")
-    answer("EXAMINE", &"* 3 EXISTS\r\n#{&1} OK \xE9t\xE9\r\n")
+    answer("EXAMINE", &"* 3 EXISTS\r\n* UNHEARD OF\r\n#{&1} OK done\r\n")
     assert_receive {:blop, :connected, "INBOX", %Mailbox{name: "INBOX", exists: nil}}
     update(idling(), "* 4 EXISTS\r\n")
     assert_receive {:blop, :updated, "INBOX", [{"EXISTS", 4}]}
@@ -337,7 +337,7 @@ defmodule Blop.WatcherTest do
     for refused <- ["LOGIN", "EXAMINE"] do
       watch(server(), min_backoff: 1, max_backoff: 10_000)
       if refused == "EXAMINE", do: answer("LOGIN", &"#{&1} OK done\r\n")
-      answer(refused, &"#{&1} NO \xE9t\xE9\r\n")
+      answer(refused, &"* UNHEARD OF\r\n#{&1} NO done\r\n")
       assert_receive {:blop, :disconnected, "INBOX", {:parse_error, _, _}}
       assert_receive {:accepted, _}
       refute_receive {:accepted, _}, 200
@@ -360,5 +360,20 @@ defmodule Blop.WatcherTest do
     update(idling(), "* 4 EXISTS\r\n")
     assert_receive {:blop, :updated, "INBOX", [{"EXISTS", 4}]}
     refute_received {:blop, :disconnected, _, _}
+  end
+
+  test "texts in other languages are no obstacle" do
+    watch(server(), max_backoff: 10_000)
+    answer("LOGIN", &"#{&1} OK 登录成功\r\n")
+    answer("EXAMINE", &"* 3 EXISTS\r\n#{&1} OK \xE9t\xE9\r\n")
+    assert_receive {:blop, :connected, "INBOX", %Mailbox{exists: 3}}
+    update(idling(), "* OK 仍在\r\n")
+    update(idling(), "* 4 EXISTS\r\n")
+    assert_receive {:blop, :updated, "INBOX", [{"EXISTS", 4}]}
+    stop_supervised!(Watcher)
+
+    watch(server(), max_backoff: 10_000)
+    answer("LOGIN", &"#{&1} NO 密码错误\r\n")
+    assert_receive {:blop, :disconnected, "INBOX", {"NO", ["密码错误"]}}
   end
 end
