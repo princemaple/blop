@@ -521,6 +521,16 @@ defmodule Blop.ClientTimeoutTest do
     assert inspect(first) =~ "Blop.Mailbox"
   end
 
+  test "a refusal is returned as one when the reply cannot be read" do
+    client = client()
+    reply("* UNHEARD OF\r\nEX1 NO over quota\r\n")
+    assert {:error, {"NO", ["over quota"]}} = Client.exec(client, Request.noop())
+    reply("EX2 BAD\r\n")
+    assert {:error, {"BAD", [""]}} = Client.exec(client, Request.noop())
+    reply("* UNHEARD OF\r\nEX3 OK done\r\n")
+    assert {:error, {:parse_error, _, _}} = Client.exec(client, Request.noop())
+  end
+
   test "login succeeds and fails with text outside ASCII" do
     client = client()
     reply("EX1 NO 密码错误\r\n")

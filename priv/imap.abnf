@@ -91,8 +91,10 @@ body-fld-octets = number
 
 body-fld-param  = "(" string SP string *(SP string SP string) ")" / nil
 
-body-type-1part = (body-type-basic / body-type-msg / body-type-text)
+body-type-1part = (body-type-text / body-type-msg / body-type-basic)
                   [SP body-ext-1part]
+                    ; NOTE(reordered): body-type-basic matches the start of the
+                    ; others, and the first match is taken
 
 body-type-basic = media-basic SP body-fields
                     ; MESSAGE subtype MUST NOT be "RFC822"
@@ -161,8 +163,9 @@ date-text       = date-day "-" date-month "-" date-year
 
 date-year       = 4DIGIT
 
-date-time       = DQUOTE date-text
-                    ; NOTE(replaced): `date-day-fixed "-" date-month "-" date-year` with date-text
+date-time       = DQUOTE [SP] date-text
+                    ; NOTE(replaced): `date-day-fixed "-" date-month "-" date-year` with date-text,
+                    ; and a space before it for a day with one digit
                   SP time SP zone DQUOTE
 
 delete          = "DELETE" SP mailbox
@@ -387,8 +390,9 @@ search-key      = "ALL" / "ANSWERED" / "BCC" SP astring /
 
 section         = "[" [section-spec] "]"
 
-section-msgtext = "HEADER" / "HEADER.FIELDS" [".NOT"] SP header-list /
+section-msgtext = "HEADER.FIELDS" [".NOT"] SP header-list / "HEADER" /
                   "TEXT"
+                    ; NOTE(reordered): the longer name has to be first
                     ; top-level or MESSAGE/RFC822 part
 
 section-part    = nz-number *("." nz-number)
@@ -427,7 +431,7 @@ seq-range       = seq-number ":" seq-number
                     ; 3291:* includes the UID of the last message in
                     ; the mailbox, even if that value is less than 3291.
 
-sequence-set    = (seq-number / seq-range) *("," sequence-set)
+sequence-set    = (seq-range / seq-number) *("," sequence-set)
                     ; set of seq-number values, regardless of order.
                     ; Servers MAY coalesce overlaps and/or execute the
                     ; sequence in any order.

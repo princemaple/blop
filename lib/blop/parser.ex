@@ -5,13 +5,15 @@ defmodule Blop.Parser do
 
   use AbnfParsec,
     abnf_file: "priv/imap.abnf",
+    parse: :response,
+    private: true,
     transform: %{
       "text" => {:reduce, {IO, :iodata_to_binary, []}},
       "atom" => {:reduce, {List, :to_string, []}},
       "tag" => {:reduce, {List, :to_string, []}},
       "mailbox" => {:reduce, {IO, :iodata_to_binary, []}},
       "date-year" => {:reduce, {List, :to_string, []}},
-      "date-day-fixed" => {:reduce, {List, :to_string, []}},
+      "date-day" => {:reduce, {List, :to_string, []}},
       "time" => {:reduce, {List, :to_string, []}},
       "zone" => {:reduce, {List, :to_string, []}},
       "quoted" => {:reduce, {IO, :iodata_to_binary, []}},
@@ -39,7 +41,7 @@ defmodule Blop.Parser do
       "number",
       "date-year",
       "date-month",
-      "date-day-fixed",
+      "date-day",
       "time",
       "zone"
     ],
@@ -48,46 +50,39 @@ defmodule Blop.Parser do
 
   # The RFC allows only ASCII here, but servers send status texts and names in other encodings.
   # It matches a byte, so the text is returned as it was sent.
-  defparsec :text_char,
-            ascii_char([{:not, 0}, {:not, ?\r}, {:not, ?\n}])
-            |> reduce({:erlang, :list_to_binary, []})
+  defparsecp :text_char,
+             ascii_char([{:not, 0}, {:not, ?\r}, {:not, ?\n}])
+             |> reduce({:erlang, :list_to_binary, []})
 
   # A quote or a backslash is sent with a backslash before it, which is not part of the text.
-  defparsec :quoted_char,
-            choice([
-              ignore(string("\\")) |> ascii_char([?", ?\\]),
-              ascii_char([{:not, 0}, {:not, ?\r}, {:not, ?\n}, {:not, ?"}, {:not, ?\\}])
-            ])
-            |> reduce({:erlang, :list_to_binary, []})
+  defparsecp :quoted_char,
+             choice([
+               ignore(string("\\")) |> ascii_char([?", ?\\]),
+               ascii_char([{:not, 0}, {:not, ?\r}, {:not, ?\n}, {:not, ?"}, {:not, ?\\}])
+             ])
+             |> reduce({:erlang, :list_to_binary, []})
 
-  defparsec :number,
-            integer(min: 1) |> unwrap_and_tag(:number)
+  defparsecp :number,
+             integer(min: 1) |> unwrap_and_tag(:number)
 
-  defparsec :nz_number,
-            integer(min: 1) |> unwrap_and_tag(:nz_number)
+  defparsecp :nz_number,
+             integer(min: 1) |> unwrap_and_tag(:nz_number)
 
-  defcombinatorp :literal_text,
-                 repeat_while(ascii_char([{:not, 0}]), {:not_end_of_literal, []})
-                 |> reduce({:erlang, :list_to_binary, []})
+  # The data is cut out in one piece, because it can be a large message. It is copied, so that a
+  # small one which is kept does not keep the whole reply in memory.
+  defparsecp :literal,
+             ignore(string("{"))
+             |> parsec(:number)
+             |> ignore(string("}\r\n"))
+             |> post_traverse({:take_literal, []})
+             |> tag(:literal)
 
-  defparsec :literal,
-            ignore(string("{"))
-            |> parsec(:number)
-            |> ignore(string("}"))
-            |> post_traverse({:set_literal_size, []})
-            |> ignore(parsec(:crlf))
-            |> parsec(:literal_text)
-            |> tag(:literal)
-
-  defp set_literal_size(rest, [number: number] = args, context, _, _) do
-    {rest, args, Map.put(context, :literal_size, number)}
-  end
-
-  defp not_end_of_literal(_rest, %{literal_size: 0} = context, _, _) do
-    {:halt, Map.delete(context, :literal_size)}
-  end
-
-  defp not_end_of_literal(_rest, %{literal_size: size} = context, _, _) when size > 0 do
-    {:cont, %{context | literal_size: size - 1}}
+  defp take_literal(rest, [number: size], context, _line, _offset) do
+    if byte_size(rest) >= size do
+      {data, rest} = :erlang.split_binary(rest, size)
+      {rest, [:binary.copy(data), {:number, size}], context}
+    else
+      {:error, "expected #{size} bytes of data"}
+    end
   end
 end

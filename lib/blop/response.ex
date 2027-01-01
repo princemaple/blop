@@ -122,56 +122,81 @@ defmodule Blop.Response do
     other
   end
 
-  defp extract_msg_att(["RFC822", ".HEADER", {:literal, [_number, body]}]) do
-    parse_message(body)
+  # the names of the items come in the case the server used
+  defp extract_msg_att([name | rest]) when is_binary(name) do
+    extract_msg_att(String.upcase(name), rest)
   end
 
-  defp extract_msg_att(["RFC822", {:literal, [_number, body]}]) do
-    parse_message(body)
-  end
+  defp extract_msg_att(other), do: {:unknown, other}
 
-  defp extract_msg_att(["BODY", section, {:literal, [_number, body]}]) do
-    name = section_name(section)
+  defp extract_msg_att("RFC822", [value]), do: value |> bytes() |> parse_message()
 
-    if Regex.match?(~r/\A(\d+(\.\d+)*(\.TEXT)?|TEXT)\z/i, name) do
-      {:body_section, name, body}
-    else
-      parse_message(body)
+  defp extract_msg_att("RFC822", [suffix, value]) do
+    case String.upcase(suffix) do
+      ".HEADER" -> value |> bytes() |> parse_message()
+      ".TEXT" -> {:body_section, "TEXT", bytes(value)}
     end
   end
 
-  defp extract_msg_att(["FLAGS" | flags]) do
+  defp extract_msg_att("BODY", [{:section, _} = section, value]) do
+    name = section_name(section)
+
+    if Regex.match?(~r/\A(\d+(\.\d+)*(\.TEXT)?|TEXT)\z/i, name) do
+      {:body_section, name, bytes(value)}
+    else
+      value |> bytes() |> parse_message()
+    end
+  end
+
+  # BODY[]<0>, a piece of the content from the given byte on
+  defp extract_msg_att("BODY", [{:section, _} = section, "<", {:number, start}, ">", value]) do
+    {:body_section, "#{section_name(section)}<#{start}>", bytes(value)}
+  end
+
+  # `Blop.Client.fetch_structure/2` has a better form of it
+  defp extract_msg_att("BODY", [{:body, body}]), do: {:body_structure, body}
+  defp extract_msg_att("BODY", [_structure, {:body, body}]), do: {:body_structure, body}
+
+  defp extract_msg_att("FLAGS", flags) do
     {:flags, Enum.reject(flags, &(&1 in ~w|( )|))}
   end
 
-  defp extract_msg_att(["UID", {:uniqueid, [nz_number: number]}]) do
+  defp extract_msg_att("UID", [{:uniqueid, [nz_number: number]}]) do
     {:uid, number}
   end
 
-  defp extract_msg_att(["RFC822.SIZE", {:number, number}]) do
+  defp extract_msg_att("RFC822.SIZE", [{:number, number}]) do
     {:size, number}
   end
 
-  defp extract_msg_att([
-         "INTERNALDATE",
-         date_time: [
-           date_text: [
-             {:date_day, date},
-             "-",
-             {:date_month, month},
-             "-",
-             {:date_year, year}
-           ],
-           time: time,
-           zone: zone
-         ]
+  defp extract_msg_att("INTERNALDATE", [
+         {:date_time,
+          [
+            date_text: [
+              {:date_day, date},
+              "-",
+              {:date_month, month},
+              "-",
+              {:date_year, year}
+            ],
+            time: time,
+            zone: zone
+          ]}
        ]) do
     {:internal_date, {date, month, year, time, zone}}
   end
 
-  defp extract_msg_att(["ENVELOPE", {:envelope, envelope}]) do
+  defp extract_msg_att("ENVELOPE", [{:envelope, envelope}]) do
     {:envelope, envelope}
   end
+
+  # an item that Blop does not know must not cost the caller the rest of the reply
+  defp extract_msg_att(name, rest), do: {:unknown, [name | rest]}
+
+  defp bytes({:literal, [_size, bytes]}), do: bytes
+  # the server has no such content
+  defp bytes("NIL"), do: ""
+  defp bytes(quoted), do: quoted
 
   defp section_name(section) do
     section |> section_text() |> String.trim_leading("[") |> String.trim_trailing("]")
@@ -194,18 +219,47 @@ defmodule Blop.Response do
     flag
   end
 
-  # Mail raises on header bytes that are not UTF-8 (an unencoded GBK Subject, say).
-  # Bodies are left as they came so callers can convert them from their charset.
+  # Mail raises on header bytes that are not UTF-8 (an unencoded GBK Subject, say), and on headers
+  # it cannot read, such as a Date that is not a date. One bad message must not lose the others, so
+  # each step gives up a little more of the message. Bodies are left as they came so callers can
+  # convert them from their charset.
   defp parse_message(raw) do
-    raw
-    |> latin1_headers()
-    |> Mail.Parsers.RFC2822.parse()
+    with :error <- try_parse(latin1_headers(raw)),
+         readable = raw |> latin1_headers() |> readable_headers(),
+         :error <- try_parse(readable),
+         # the headers of a part inside a multipart message may not be UTF-8 either
+         :error <- try_parse(latin1_to_utf8(readable)) do
+      # or not be readable at all, then the body is returned in one piece
+      {headers, body} = split_message(readable)
+      %{Mail.Parsers.RFC2822.parse(headers <> "\r\n\r\n") | body: body, multipart: false}
+    end
+  end
+
+  defp try_parse(raw) do
+    Mail.Parsers.RFC2822.parse(raw)
   rescue
-    FunctionClauseError ->
-      # a part header inside a multipart message is the only place left
-      raw
-      |> latin1_to_utf8()
-      |> Mail.Parsers.RFC2822.parse()
+    _ -> :error
+  end
+
+  # The message without the headers that Mail cannot read.
+  defp readable_headers(raw) do
+    {headers, body} = split_message(raw)
+
+    headers =
+      headers
+      # a line that starts with a space or a tab continues the one before it
+      |> String.split(~r/\r\n(?![ \t])/)
+      |> Enum.reject(&(try_parse(&1 <> "\r\n\r\n") == :error))
+      |> Enum.join("\r\n")
+
+    headers <> "\r\n\r\n" <> body
+  end
+
+  defp split_message(raw) do
+    case :binary.split(raw, "\r\n\r\n") do
+      [headers, body] -> {headers, body}
+      [headers] -> {headers, ""}
+    end
   end
 
   defp latin1_headers(raw) do

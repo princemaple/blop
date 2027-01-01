@@ -338,7 +338,7 @@ defmodule Blop.WatcherTest do
       watch(server(), min_backoff: 1, max_backoff: 10_000)
       if refused == "EXAMINE", do: answer("LOGIN", &"#{&1} OK done\r\n")
       answer(refused, &"* UNHEARD OF\r\n#{&1} NO done\r\n")
-      assert_receive {:blop, :disconnected, "INBOX", {:parse_error, _, _}}
+      assert_receive {:blop, :disconnected, "INBOX", {"NO", ["done"]}}
       assert_receive {:accepted, _}
       refute_receive {:accepted, _}, 200
       refute_received {:blop, :connected, _, _}
