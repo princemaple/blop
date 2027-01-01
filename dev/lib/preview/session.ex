@@ -75,6 +75,10 @@ defmodule Preview.Session do
 
     # the client refuses further commands after a receive error
     if Client.info(client, :closed) do
+      with {:error, reason} <- reply do
+        Phoenix.PubSub.broadcast(Preview.PubSub, @topic, {:lost, reason})
+      end
+
       {:reply, reply, state |> drop() |> broadcast()}
     else
       {:reply, reply, state}
@@ -106,6 +110,7 @@ defmodule Preview.Session do
     do: Map.take(state, [:folders, :watching, :log]) |> Map.put(:account, name(state.account))
 
   defp name(nil), do: nil
+  defp name(%{label: label}), do: label
   defp name(account), do: "#{account.username} @ #{account.host}"
 
   defp broadcast(state) do

@@ -26,6 +26,9 @@ shows the IMAP traffic, including message contents.
 - `lib/preview/session.ex` owns the connection. Its docs show how to call a new client function.
 - `lib/preview/mail.ex` has the Blop calls behind the page.
 - `lib/preview/samples.ex` has the sample messages. Add one that reproduces your bug.
+- `lib/preview/fake_server.ex` is an IMAP server that misbehaves on purpose: rejections mixed with
+  updates, IDLE ended by the server, slow and stalled downloads. Choose **Connect to the fake
+  server** on the login page. Each folder is a scenario, and its message says what should happen.
 - `lib/preview_web/` has the page.
 
 ## Screenshots
