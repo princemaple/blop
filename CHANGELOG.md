@@ -7,48 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ### Added
 
-- `Client.subscribe/2`, `Client.unsubscribe/2` and `Client.list_subscribed/3` manage the list of
-  subscribed mailboxes that the server keeps for the account.
 - `Blop.Watcher` watches a mailbox with IDLE on its own connection, sends a message to a process
   when it changes, and connects again when the connection is lost.
+- `Client.subscribe/2`, `Client.unsubscribe/2` and `Client.list_subscribed/3` manage the list of
+  subscribed mailboxes that the server keeps for the account.
 - `Client.idle/2` takes the longest time to wait for an update.
 
 ### Changed
 
-- Blop needs `abnf_parsec` 2.2. The reason in a `:parse_error` says which part of the reply was
-  expected, and the rest starts where reading failed. It used to start further back.
+- **Breaking:** an `EXPUNGE` update is returned as `{"EXPUNGE", sequence}`, like
+  `{"EXISTS", count}`. It used to be returned raw and printed.
+- **Breaking:** the day in `:internal_date` is a string such as `"17"`. It used to be a list,
+  `["1", "7"]`.
+- **Breaking:** `Client.new/1` raises `ArgumentError` for a missing `:host` or a malformed
+  `:login`. The `KeyError` and `CaseClauseError` it used to raise showed the password.
 - Messages are read much faster: 5 MB took over 2 seconds and now takes a few milliseconds, not
   counting the decoding of the message. Blop also compiles in less than half the time.
-- The day in `:internal_date` is a string such as `"17"`. It used to be a list, `["1", "7"]`.
-- An `EXPUNGE` update is returned as `{"EXPUNGE", sequence}`, like `{"EXISTS", count}`. It used to
-  be returned raw and printed.
+- Blop needs `abnf_parsec` 2.2. The reason in a `:parse_error` says which part of the reply was
+  expected, and the rest starts where reading failed. It used to start further back.
 
 ### Fixed
 
-- The reply to `LSUB` is returned as mailboxes, like the one to `LIST`. It used to be returned raw
-  and printed as unmatched.
-- An update that the server sends right after a reply is returned with the next command. It used to
-  raise when both arrived in the same read, or was dropped after a rejected APPEND or IDLE.
-- `Client.new/1` no longer shows the password in the error for a missing `:host` or a malformed
-  `:login`. Both are now an `ArgumentError`.
-- Status texts, quoted strings and mailbox names outside ASCII are accepted and returned as the
-  server sent them. Such a reply used to be a `:parse_error`, which also made a successful login
-  fail.
-- A quoted string with a quote or a backslash in it, such as the subject `Re: "hello"` in an
-  `ENVELOPE`, no longer raises `ArgumentError`.
-- Replies to `BODY[HEADER.FIELDS (...)]` are read, as are an `INTERNALDATE` on the first nine days
-  of a month and a `BODYSTRUCTURE` next to other items. All of these were a `:parse_error`.
 - A message with a header that cannot be read, such as `Date: garbage`, no longer raises and loses
   all the other messages of the fetch. Only that header is left out. When it is in a part of a
   multipart message, the body is returned in one piece.
+- Status texts, quoted strings and mailbox names outside ASCII are accepted and returned as the
+  server sent them. Such a reply used to be a `:parse_error`, which also made a successful login
+  fail.
+- An update that the server sends right after a reply is returned with the next command. It used to
+  raise when both arrived in the same read, or was dropped after a rejected APPEND or IDLE.
+- Replies to `BODY[HEADER.FIELDS (...)]` are read, as are an `INTERNALDATE` on the first nine days
+  of a month and a `BODYSTRUCTURE` next to other items. All of these were a `:parse_error`.
+- A quoted string with a quote or a backslash in it, such as the subject `Re: "hello"` in an
+  `ENVELOPE`, no longer raises.
+- A `FETCH` reply or update with a `UID` no longer raises. The UID is returned as
+  `{:uid, number}`.
 - Content that is `NIL`, a quoted string or a piece (`BODY[]<0>`) no longer raises, nor do
   `RFC822.TEXT`, item names in lower case and items Blop does not know.
 - A command that the server refuses returns `{:error, {"NO" | "BAD", text}}` even when another part
   of the reply cannot be read.
-- A `FETCH` reply or update with a `UID` no longer raises `FunctionClauseError`. The UID is
-  returned as `{:uid, number}`.
+- The reply to `LSUB` is returned as mailboxes, like the one to `LIST`. It used to be returned raw
+  and printed as unmatched.
 
 ## [0.5.0] - 2027-01-01
 
