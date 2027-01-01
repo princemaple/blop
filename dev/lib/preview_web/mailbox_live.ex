@@ -1,7 +1,7 @@
 defmodule PreviewWeb.MailboxLive do
   use Phoenix.LiveView, log: false
 
-  alias Preview.{Mail, Samples, Session}
+  alias Preview.{FakeServer, Mail, Samples, Session}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -97,13 +97,18 @@ defmodule PreviewWeb.MailboxLive do
 
   @impl true
   def handle_info({:session, %{account: nil} = session}, socket) do
-    {:noreply, assign(socket, session: session, page: nil, message: nil)}
+    {:noreply, assign(socket, session: session, page: nil, message: nil, composing?: false)}
   end
 
   def handle_info({:session, session}, socket) do
     connected? = is_nil(socket.assigns.session.account)
     socket = assign(socket, session: session)
     {:noreply, if(connected?, do: load_list(socket), else: socket)}
+  end
+
+  # message content is loaded outside of this process, so its errors only arrive here
+  def handle_info({:lost, reason}, socket) do
+    {:noreply, assign(socket, error: describe(reason))}
   end
 
   def handle_info({:updated, folder}, %{assigns: %{folder: folder}} = socket) do
@@ -123,6 +128,10 @@ defmodule PreviewWeb.MailboxLive do
     }
 
     {:noreply, run(socket, :connect, fn -> Session.connect(account) end)}
+  end
+
+  def handle_event("connect_fake", _, socket) do
+    {:noreply, run(socket, :connect, fn -> Session.connect(FakeServer.account()) end)}
   end
 
   def handle_event("disconnect", _, socket) do
@@ -267,7 +276,7 @@ defmodule PreviewWeb.MailboxLive do
 
   defp connect_form(assigns) do
     ~H"""
-    <div class="flex min-h-0 flex-1 items-start justify-center overflow-auto pt-8">
+    <div class="flex min-h-0 flex-1 flex-col items-center gap-4 overflow-auto pt-8">
       <form
         id="connect"
         phx-submit="connect"
@@ -297,6 +306,13 @@ defmodule PreviewWeb.MailboxLive do
         />
         <.button type="submit" disabled={@busy}>Connect</.button>
       </form>
+      <section class="flex w-full max-w-md flex-col gap-3 rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
+        <h2 class="text-lg font-semibold">Or try a server that misbehaves</h2>
+        <p class="text-sm text-slate-600">
+          Built in, to see how Blop copes. Each folder is one scenario.
+        </p>
+        <.button phx-click="connect_fake" disabled={@busy}>Connect to the fake server</.button>
+      </section>
     </div>
     """
   end
