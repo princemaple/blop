@@ -74,3 +74,8 @@ pdf = Blop.Structure.decode(bytes, attachment.encoding)
 
 `fetch_section/3` uses `BODY.PEEK`, so the message is not marked as seen. Bytes are returned in
 the part's transfer encoding and are not converted from its charset.
+
+## Development
+
+[`dev`](https://github.com/princemaple/blop/tree/main/dev) has a small Phoenix app with a mailbox
+page for trying out changes to Blop.
