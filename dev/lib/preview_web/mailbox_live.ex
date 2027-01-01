@@ -383,7 +383,7 @@ defmodule PreviewWeb.MailboxLive do
           </li>
         </ul>
         <footer class="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-3 py-2 text-sm">
-          <.page_link to={@page.newer && path(@folder, @page.newer)}>← Newer</.page_link>
+          <.page_link to={@page.newer && newer_path(@folder, @page)}>← Newer</.page_link>
           <span class="tabular-nums text-slate-500">
             {@page.total - @page.top + 1}–{@page.total - @page.top + length(@page.messages)} / {@page.total}
           </span>
@@ -577,6 +577,10 @@ defmodule PreviewWeb.MailboxLive do
   defp path(folder, top \\ nil, sequence \\ nil) do
     "/?" <> query(folder: folder, top: top, sequence: sequence)
   end
+
+  # The newest page has no `top`, or mail that arrives later would not show on it.
+  defp newer_path(folder, %{newer: total, total: total}), do: path(folder)
+  defp newer_path(folder, %{newer: newer}), do: path(folder, newer)
 
   defp content_path(path, folder, sequence, section) do
     path <> "?" <> query(folder: folder, sequence: sequence, section: section)
