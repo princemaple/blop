@@ -12,6 +12,25 @@ defmodule Blop.ParserResponseTest do
     assert String.trim(text) == "naïve 世界"
   end
 
+  test "escaped quotes and backslashes in quoted strings are read" do
+    quoted = ~S|"Re: \"hello\" C:\\dir\\"|
+    plain = "Re: \"hello\" C:\\dir\\"
+
+    envelope = ~s|("date" #{quoted} ((#{quoted} NIL "a" "b.c")) NIL NIL NIL NIL NIL NIL "<i>")|
+    reply = "* 1 FETCH (ENVELOPE #{envelope})\r\nEX1 OK done\r\n"
+
+    assert {:ok, [[{:envelope, fields}], _tagged]} =
+             reply |> Parser.response() |> Response.extract()
+
+    assert fields[:env_subject] == [plain]
+    assert inspect(fields[:env_from]) =~ inspect(plain)
+
+    reply = ~S|* LIST () "\\" "a\"b"| <> "\r\n* LIST () \"/\" \"\"\r\nEX1 OK done\r\n"
+
+    assert {:ok, [{:mailbox, ~S|a"b|, "\\", []}, {:mailbox, "", "/", []}, _tagged]} =
+             reply |> Parser.response() |> Response.extract()
+  end
+
   test "extract returns an error for a reply the grammar rejects" do
     reply = "EX1 UNHEARD OF\r\n"
 
