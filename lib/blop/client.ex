@@ -12,6 +12,7 @@ defmodule Blop.Client do
     mailboxes: [],
     logged_in: false,
     closed: false,
+    buffer: "",
     tag_number: 1,
     timeout: 30_000
   ]
@@ -58,7 +59,13 @@ defmodule Blop.Client do
   def new(opts) do
     opts = Enum.into(opts, %{})
 
-    host = Map.fetch!(opts, :host)
+    # these errors must not show the options, which hold the password
+    host = opts[:host] || raise ArgumentError, "missing the :host option"
+
+    unless match?({_username, _password}, opts[:login]) or is_nil(opts[:login]) do
+      raise ArgumentError, "the :login option must be a tuple of username and password"
+    end
+
     port = Map.get(opts, :port, 993)
 
     socket_module = Map.get(opts, :socket_module, :ssl)
@@ -83,10 +90,18 @@ defmodule Blop.Client do
 
     with {:ok, conn} <- Socket.connect(socket_module, to_charlist(host), port, conn_opts, timeout),
          conn = {socket_module, conn},
-         {:ok, capability, _} <- receive_line(%{conn: conn, agent: nil, deadline: deadline}),
+         greeting = %{
+           agent: nil,
+           conn: conn,
+           timeout: timeout,
+           deadline: deadline,
+           byte_credit: 0,
+           buffer: ""
+         },
+         {:ok, capability, %{buffer: buffer}} <- read_line(greeting),
          {:ok, client} <-
            Agent.start_link(fn ->
-             %Client{conn: conn, capability: capability, timeout: timeout}
+             %Client{conn: conn, capability: capability, timeout: timeout, buffer: buffer}
            end) do
       case Map.get(opts, :login) do
         {username, password} ->
@@ -361,7 +376,7 @@ defmodule Blop.Client do
   defp exec_raw(client, req) do
     with true <- logged_in(client) || {:error, :not_logged_in},
          {:ok, command} <- start_command(client, req),
-         {:ok, raw} <- imap_receive(command) do
+         {:ok, raw} <- read_reply(command) do
       tagged_status(raw, command.tag)
     end
   end
@@ -415,10 +430,10 @@ defmodule Blop.Client do
     params = "#{inspect(mailbox)} #{flags}#{datetime}{#{size}}"
 
     with {:ok, command} <- start_command(client, Request.append(params)),
-         {:ok, rest} <- receive_continuation(command),
+         {:ok, untagged, command} <- read_continuation(command),
          :ok <- imap_send_raw(command, content <> "\r\n") do
       # A slow upload must not use up the time to read the reply: the message may be stored.
-      receive_response(%{command | deadline: deadline(command.timeout), byte_credit: 0}, rest)
+      command |> restart_timeout() |> receive_response(untagged)
     end
   end
 
@@ -431,41 +446,20 @@ defmodule Blop.Client do
   def idle(client, timeout \\ :infinity) do
     with true <- logged_in(client),
          {:ok, command} <- start_command(client, Request.idle()),
-         {:ok, rest} <- receive_continuation(command),
-         {:ok, update} <- idle_update(command, rest, timeout),
-         :ok <- maybe_send_done(command, update) do
-      receive_response(%{command | deadline: deadline(command.timeout), byte_credit: 0}, update)
+         {:ok, untagged, command} <- read_continuation(command),
+         {:ok, command} <- wait_for_update(command, untagged, timeout) do
+      command |> restart_timeout() |> finish_idle(untagged)
     end
   end
 
-  # DONE after the server ended IDLE itself would be answered as a command of its own.
-  defp maybe_send_done(command, update) do
-    if tagged_reply_started?(update, command.tag <> " ") do
-      :ok
-    else
-      imap_send_raw(command, "DONE\r\n")
-    end
-  end
-
-  defp tagged_reply_started?(data, tag_part) do
-    case scan_reply(data, tag_part, %{line: "", skip: 0}) do
-      :done ->
-        true
-
-      {:more, %{line: line}} ->
-        line != "" and
-          (String.starts_with?(line, tag_part) or String.starts_with?(tag_part, line))
-    end
-  end
-
-  # An update may already have arrived in the same read as the continuation.
-  defp idle_update(command, "", timeout) do
+  # An update may already have arrived with the continuation.
+  defp wait_for_update(%{buffer: ""} = command, [], timeout) do
     case Socket.recv(command.conn, timeout) do
       {:ok, update} ->
-        {:ok, update}
+        {:ok, %{command | buffer: update}}
 
       {:error, :timeout} when timeout != :infinity ->
-        {:ok, ""}
+        {:ok, command}
 
       {:error, _} = error ->
         close_client(command)
@@ -473,14 +467,29 @@ defmodule Blop.Client do
     end
   end
 
-  defp idle_update(_command, update, _timeout), do: {:ok, update}
+  defp wait_for_update(command, _untagged, _timeout), do: {:ok, command}
+
+  # What has arrived is read to the end of a response before DONE is sent, because the server may
+  # have ended IDLE itself. DONE would then be answered as a command of its own.
+  defp finish_idle(%{buffer: ""} = command, untagged) do
+    with :ok <- imap_send_raw(command, "DONE\r\n"), do: receive_response(command, untagged)
+  end
+
+  defp finish_idle(command, untagged) do
+    with {:ok, kind, response, command} <- read_response(command) do
+      case kind do
+        :tagged -> command |> finish_reply([response | untagged]) |> extract()
+        _ -> finish_idle(command, [response | untagged])
+      end
+    end
+  end
 
   @doc """
   Execute an IMAP command with the client.
   """
   def exec(client, %Request{} = req) do
     with {:ok, command} <- start_command(client, req) do
-      receive_response(command, "")
+      receive_response(command, [])
     end
   end
 
@@ -494,7 +503,8 @@ defmodule Blop.Client do
         tag: tag,
         timeout: client.timeout,
         deadline: deadline(client.timeout),
-        byte_credit: 0
+        byte_credit: 0,
+        buffer: client.buffer
       }
 
       with :ok <- imap_send_raw(command, Request.serialize(%{req | tag: tag})) do
@@ -504,15 +514,15 @@ defmodule Blop.Client do
   end
 
   defp next_tag(%{closed: true} = client), do: {{:error, :closed}, client}
-  defp next_tag(client), do: {client, %{client | tag_number: client.tag_number + 1}}
 
-  defp receive_response(command, prefix) do
-    with {:ok, message} <- imap_receive(command, prefix) do
-      message
-      |> Parser.response()
-      |> Response.extract()
-    end
+  defp next_tag(client) do
+    {client, %{client | tag_number: client.tag_number + 1, buffer: ""}}
   end
+
+  defp receive_response(command, untagged), do: command |> read_reply(untagged) |> extract()
+
+  defp extract({:ok, reply}), do: reply |> Parser.response() |> Response.extract()
+  defp extract({:error, _} = error), do: error
 
   defp imap_send_raw(command, message) do
     Logger.debug(">>> #{redact(message)}")
@@ -547,6 +557,10 @@ defmodule Blop.Client do
     if System.monotonic_time(:millisecond) <= deadline, do: :ok, else: {:error, :timeout}
   end
 
+  defp restart_timeout(command) do
+    %{command | deadline: deadline(command.timeout), byte_credit: 0}
+  end
+
   # Data arriving at @min_bytes_per_ms or faster keeps a command alive, never for more than one
   # timeout ahead.
   defp extend_deadline(%{deadline: :infinity} = command, _bytes), do: command
@@ -562,10 +576,11 @@ defmodule Blop.Client do
 
   defp recv(%{conn: conn, deadline: deadline} = command) do
     with {:ok, timeout} <- remaining(deadline),
-         {:ok, _} = reply <- Socket.recv(conn, timeout),
+         {:ok, data} <- Socket.recv(conn, timeout),
          # An adapter may return data late, especially if it only supports recv/2.
          :ok <- check_deadline(deadline) do
-      reply
+      Logger.debug("<<<\n#{data}")
+      {:ok, data, extend_deadline(command, byte_size(data))}
     else
       {:error, _} = error ->
         close_client(command)
@@ -576,63 +591,103 @@ defmodule Blop.Client do
   defp close_client(%{conn: conn, agent: agent}) do
     Socket.close(conn)
     # Even without close/1, a late reply must never reach another command.
-    if agent, do: mark_closed(agent)
+    update_client(agent, &%{&1 | closed: true})
   end
 
+  defp update_client(nil, _fun), do: :ok
+
   # The owner may have stopped the agent while this process was waiting for data.
-  defp mark_closed(agent) do
-    Agent.update(agent, &%{&1 | closed: true})
+  defp update_client(agent, fun) do
+    Agent.update(agent, fun)
   catch
     :exit, _ -> :ok
   end
 
-  # Untagged lines may come before the continuation. They are returned with the data after it.
-  defp receive_continuation(command, buffer \\ "", untagged \\ []) do
-    case receive_line(command, buffer) do
-      {:ok, "+" <> _, rest} ->
-        {:ok, IO.iodata_to_binary([Enum.reverse(untagged), rest])}
+  # The functions below read from `command.buffer`, which holds what has arrived and is not used
+  # yet, and return the command with what is left. Responses are collected newest first.
 
-      {:ok, "*" <> _ = line, rest} ->
-        with {:ok, response, rest} <- finish_untagged(command, line, rest) do
-          receive_continuation(command, rest, [response | untagged])
-        end
+  # Untagged responses may come before the continuation. They belong to the reply.
+  defp read_continuation(command, untagged \\ []) do
+    with {:ok, kind, response, command} <- read_response(command) do
+      case kind do
+        :untagged ->
+          read_continuation(command, [response | untagged])
 
-      {:ok, other, rest} ->
-        if String.starts_with?(other, command.tag <> " "),
-          do: drain_untagged(command, rest),
-          else: close_client(command)
+        :continuation ->
+          {:ok, untagged, command}
 
-        {:error, other}
+        :tagged ->
+          keep_buffer(command)
+          {:error, IO.iodata_to_binary(response)}
 
-      error ->
-        error
+        :unknown ->
+          close_client(command)
+          {:error, IO.iodata_to_binary(response)}
+      end
     end
   end
 
-  # Updates may follow a rejection in the same read. The last one may still be incomplete, and its
-  # end must not be left for the next command. Anything else closes the client, as does a failed read.
-  defp drain_untagged(_command, ""), do: :ok
-
-  defp drain_untagged(command, "*" <> _ = buffer) do
-    with {:ok, line, rest} <- receive_line(command, buffer),
-         {:ok, _response, rest} <- finish_untagged(command, line, rest) do
-      drain_untagged(command, rest)
+  # The whole reply to a command as it was sent, up to the tagged line.
+  defp read_reply(command, responses \\ []) do
+    with {:ok, kind, response, command} <- read_response(command) do
+      case kind do
+        :tagged -> finish_reply(command, [response | responses])
+        _ -> read_reply(command, [response | responses])
+      end
     end
   end
 
-  defp drain_untagged(command, _buffer), do: close_client(command)
+  defp finish_reply(command, responses) do
+    keep_buffer(command)
+    {:ok, responses |> Enum.reverse() |> IO.iodata_to_binary()}
+  end
 
-  defp finish_untagged(command, line, rest, chunks \\ []) do
+  # An update can follow the tagged line in the same read. It is kept for the next command.
+  # Anything else means that the replies no longer match the commands.
+  defp keep_buffer(%{buffer: ""}), do: :ok
+
+  defp keep_buffer(%{buffer: buffer} = command) do
+    if String.starts_with?(buffer, ["*", "D"]),
+      do: update_client(command.agent, &%{&1 | buffer: buffer}),
+      else: close_client(command)
+  end
+
+  defp read_response(command) do
+    with {:ok, line, command} <- read_line(command) do
+      cond do
+        String.starts_with?(line, command.tag <> " ") ->
+          {:ok, :tagged, line, command}
+
+        String.starts_with?(line, "+") ->
+          {:ok, :continuation, line, command}
+
+        # The server had ended IDLE just before it got our DONE, and refuses it.
+        String.starts_with?(line, "DONE ") ->
+          read_response(command)
+
+        true ->
+          kind = if String.starts_with?(line, "*"), do: :untagged, else: :unknown
+
+          with {:ok, response, command} <- read_literals(command, line) do
+            {:ok, kind, response, command}
+          end
+      end
+    end
+  end
+
+  # A `{n}` at the end of a line announces n bytes of data, which may hold anything, even a line
+  # that starts with the tag. The response goes on after them.
+  defp read_literals(command, line, chunks \\ []) do
     chunks = [line | chunks]
 
     case literal_size(line) do
       nil ->
-        {:ok, Enum.reverse(chunks), rest}
+        {:ok, Enum.reverse(chunks), command}
 
       size ->
-        with {:ok, literal, rest} <- receive_bytes(command, rest, size),
-             {:ok, tail, rest} <- receive_line(command, rest) do
-          finish_untagged(command, tail, rest, [literal | chunks])
+        with {:ok, literal, command} <- read_bytes(command, size),
+             {:ok, line, command} <- read_line(command) do
+          read_literals(command, line, [literal | chunks])
         end
     end
   end
@@ -647,86 +702,28 @@ defmodule Blop.Client do
     end
   end
 
-  defp receive_bytes(command, buffer, count, chunks \\ [])
-
-  defp receive_bytes(_command, buffer, 0, chunks) do
-    {:ok, Enum.reverse(chunks), buffer}
-  end
-
-  defp receive_bytes(_command, buffer, count, chunks) when byte_size(buffer) >= count do
-    {taken, rest} = :erlang.split_binary(buffer, count)
-    {:ok, Enum.reverse([taken | chunks]), rest}
-  end
-
-  defp receive_bytes(command, buffer, count, chunks) do
-    with {:ok, chunk} <- recv(command) do
-      receive_bytes(
-        command,
-        chunk,
-        count - byte_size(buffer),
-        if(buffer == "", do: chunks, else: [buffer | chunks])
-      )
-    end
-  end
-
-  defp receive_line(command, buffer \\ "", chunks \\ []) do
+  defp read_line(%{buffer: buffer} = command, chunks \\ []) do
     case :binary.split(buffer, "\n") do
       [line, rest] ->
-        {:ok, IO.iodata_to_binary(Enum.reverse(["\n", line | chunks])), rest}
+        {:ok, IO.iodata_to_binary([Enum.reverse(chunks), line, "\n"]), %{command | buffer: rest}}
 
       [_] ->
-        with {:ok, chunk} <- recv(command) do
-          receive_line(command, chunk, if(buffer == "", do: chunks, else: [buffer | chunks]))
+        with {:ok, data, command} <- recv(command) do
+          read_line(%{command | buffer: data}, [buffer | chunks])
         end
     end
   end
 
-  defp imap_receive(command, prefix \\ "") do
-    assemble_msg(command, prefix, [], %{line: "", skip: 0})
+  defp read_bytes(command, count, chunks \\ [])
+
+  defp read_bytes(%{buffer: buffer} = command, count, chunks) when byte_size(buffer) >= count do
+    {bytes, rest} = :erlang.split_binary(buffer, count)
+    {:ok, Enum.reverse([bytes | chunks]), %{command | buffer: rest}}
   end
 
-  # The tagged reply is only looked for at the start of a line outside literals: a `{n}` at the
-  # end of a line announces n bytes of data, which may hold anything, even a line that starts
-  # with the tag.
-  defp assemble_msg(command, chunk, chunks, scan) do
-    chunks = [chunk | chunks]
-
-    case scan_reply(chunk, command.tag <> " ", scan) do
-      :done ->
-        {:ok, chunks |> Enum.reverse() |> IO.iodata_to_binary()}
-
-      {:more, scan} ->
-        with {:ok, next} <- recv(command) do
-          Logger.debug("<<<\n#{next}")
-
-          command
-          |> extend_deadline(byte_size(next))
-          |> assemble_msg(next, chunks, scan)
-        end
-    end
-  end
-
-  defp scan_reply("", _tag_part, scan), do: {:more, scan}
-
-  defp scan_reply(data, tag_part, %{skip: skip} = scan) when skip > 0 do
-    taken = min(skip, byte_size(data))
-    rest = binary_part(data, taken, byte_size(data) - taken)
-    scan_reply(rest, tag_part, %{scan | skip: skip - taken})
-  end
-
-  defp scan_reply(data, tag_part, %{line: line} = scan) do
-    case :binary.split(data, "\n") do
-      [partial] ->
-        {:more, %{scan | line: line <> partial}}
-
-      [rest_of_line, rest] ->
-        line = line <> rest_of_line <> "\n"
-
-        if String.starts_with?(line, tag_part) do
-          :done
-        else
-          scan_reply(rest, tag_part, %{line: "", skip: literal_size(line) || 0})
-        end
+  defp read_bytes(%{buffer: buffer} = command, count, chunks) do
+    with {:ok, data, command} <- recv(command) do
+      read_bytes(%{command | buffer: data}, count - byte_size(buffer), [buffer | chunks])
     end
   end
 end

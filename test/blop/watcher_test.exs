@@ -228,4 +228,137 @@ defmodule Blop.WatcherTest do
     assert log =~ "terminating"
     refute log =~ "s3cret"
   end
+
+  test "the password is not shown when the client options are wrong" do
+    Process.flag(:trap_exit, true)
+
+    for client <- [
+          [hots: "x", login: {"user", "s3cret"}],
+          fn -> [hots: "x", login: {"user", "s3cret"}] end,
+          [host: "localhost", login: "user:s3cret"]
+        ] do
+      log =
+        capture_log(fn ->
+          {:ok, pid} = Watcher.start_link(client: client, notify: self())
+          assert_receive {:EXIT, ^pid, _}, 1_000
+          Process.sleep(50)
+        end)
+
+      assert log =~ "terminating"
+      refute log =~ "s3cret"
+    end
+  end
+
+  test "an update right behind the final reply of IDLE is reported next" do
+    watch(server())
+    log_in()
+    assert_receive {:blop, :connected, _, _}
+
+    {socket, tag} = idling()
+    :gen_tcp.send(socket, "* 4 EXISTS\r\n")
+    assert_receive {:line, ^socket, "DONE\r\n"}, 2_000
+    :gen_tcp.send(socket, "#{tag} OK done\r\n* 5 EXISTS\r\n")
+    assert_receive {:blop, :updated, "INBOX", [{"EXISTS", 4}]}
+
+    {^socket, tag} = idling()
+    assert_receive {:line, ^socket, "DONE\r\n"}, 2_000
+    :gen_tcp.send(socket, "#{tag} OK done\r\n")
+    assert_receive {:blop, :updated, "INBOX", [{"EXISTS", 5}]}, 2_000
+    refute_received {:blop, :disconnected, _, _}
+  end
+
+  test "a server that drops quiet connections does not make the wait grow" do
+    watch(server(), min_backoff: 20, max_backoff: 10_000)
+
+    waits =
+      for _ <- 1..5 do
+        log_in()
+        {socket, _tag} = idling()
+        Process.sleep(250)
+        :gen_tcp.shutdown(socket, :read_write)
+        assert_receive {:blop, :disconnected, "INBOX", :closed}
+        flush_accepted()
+        started = System.monotonic_time(:millisecond)
+        assert_receive {:accepted, _}, 2_000
+        System.monotonic_time(:millisecond) - started
+      end
+
+    assert Enum.max(waits) < 150
+  end
+
+  test "a server that drops connections at once does make the wait grow" do
+    watch(server(), min_backoff: 20, max_backoff: 10_000)
+
+    waits =
+      for _ <- 1..5 do
+        log_in()
+        {socket, _tag} = idling()
+        :gen_tcp.shutdown(socket, :read_write)
+        assert_receive {:blop, :disconnected, "INBOX", :closed}
+        flush_accepted()
+        started = System.monotonic_time(:millisecond)
+        assert_receive {:accepted, _}, 2_000
+        System.monotonic_time(:millisecond) - started
+      end
+
+    assert List.last(waits) > 250
+  end
+
+  defp flush_accepted do
+    receive do
+      {:accepted, _} -> flush_accepted()
+    after
+      0 -> :ok
+    end
+  end
+
+  test "a server that always has something to say does not cause a flood" do
+    for text <- ["* OK \xE9t\xE9\r\n", "* 4 EXISTS\r\n"] do
+      watch(server())
+      log_in()
+      assert_receive {:blop, :connected, _, _}
+      update(idling(), text)
+      assert_receive {:blop, :updated, "INBOX", _}
+      refute_receive {:line, _, _}, 500
+      stop_supervised!(Watcher)
+    end
+  end
+
+  test "a mailbox is watched when the reply to EXAMINE cannot be read" do
+    watch(server())
+    answer("LOGIN", &"#{&1} OK done\r\n")
+    answer("EXAMINE", &"* 3 EXISTS\r\n#{&1} OK \xE9t\xE9\r\n")
+    assert_receive {:blop, :connected, "INBOX", %Mailbox{name: "INBOX", exists: nil}}
+    update(idling(), "* 4 EXISTS\r\n")
+    assert_receive {:blop, :updated, "INBOX", [{"EXISTS", 4}]}
+  end
+
+  test "a refusal that cannot be read is still a refusal" do
+    for refused <- ["LOGIN", "EXAMINE"] do
+      watch(server(), min_backoff: 1, max_backoff: 10_000)
+      if refused == "EXAMINE", do: answer("LOGIN", &"#{&1} OK done\r\n")
+      answer(refused, &"#{&1} NO \xE9t\xE9\r\n")
+      assert_receive {:blop, :disconnected, "INBOX", {:parse_error, _, _}}
+      assert_receive {:accepted, _}
+      refute_receive {:accepted, _}, 200
+      refute_received {:blop, :connected, _, _}
+      stop_supervised!(Watcher)
+    end
+  end
+
+  test "IDLE that the server ends while it is renewed does no harm" do
+    watch(server(), idle_timeout: 50)
+    log_in()
+    assert_receive {:blop, :connected, _, _}
+    {socket, tag} = idling()
+    assert_receive {:line, ^socket, "DONE\r\n"}, 2_000
+    # the server had ended IDLE before it saw DONE, which it then refuses
+    :gen_tcp.send(socket, "#{tag} OK idle ended\r\n")
+    Process.sleep(20)
+    :gen_tcp.send(socket, "DONE BAD unknown command\r\n")
+
+    update(idling(), "* 4 EXISTS\r\n")
+    assert_receive {:blop, :updated, "INBOX", [{"EXISTS", 4}]}
+    refute_received {:blop, :disconnected, _, _}
+  end
 end

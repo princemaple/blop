@@ -363,7 +363,7 @@ defmodule Blop.ClientTimeoutTest do
     assert {:error, :closed} = Client.exec(client, Request.noop())
   end
 
-  test "updates after a rejection in the same read keep the client open" do
+  test "updates after a rejection in the same read are kept for the next command" do
     literal = "EX2 OK not a reply\r\n"
 
     for replies <- [
@@ -382,18 +382,53 @@ defmodule Blop.ClientTimeoutTest do
       refute_received :closed
 
       reply("EX2 OK done\r\n")
-      assert {:ok, [{_, ["done"]}]} = Client.exec(client, Request.noop())
+      assert {:ok, [update | rest]} = Client.exec(client, Request.noop())
+      assert update in [{"EXISTS", 5}, [{:body_section, "1", literal}]]
+      assert {_, ["done"]} = List.last(rest)
     end
   end
 
-  test "an update after a rejection that never completes closes the client" do
+  test "a kept update that never completes closes the client" do
     client = client(socket_module: ClosableSocket)
     reply("EX1 NO full\r\n* 5 EX")
     reply({:error, :timeout})
     assert {:error, "EX1 NO full\r\n"} = Client.append(client, "INBOX", "body")
+    refute_received :closed
+    assert {:error, :timeout} = Client.exec(client, Request.noop())
     assert_received :closed
     refute_received :closed
     assert {:error, :closed} = Client.exec(client, Request.noop())
+  end
+
+  test "updates after any reply in the same read are kept for the next command" do
+    client = client(socket_module: ClosableSocket)
+    reply("* 3 EXISTS\r\nEX1 OK done\r\n* 4 EXISTS\r\n* 5 EXPUNGE")
+    assert {:ok, [{"EXISTS", 3}, {_, ["done"]}]} = Client.exec(client, Request.noop())
+
+    reply("\r\n+ go ahead\r\n")
+    reply("EX2 OK done\r\n")
+
+    assert {:ok, [{"EXISTS", 4}, {"EXPUNGE", 5}, {_, ["done"]}]} =
+             Client.append(client, "INBOX", "body")
+
+    # replies that no longer match the commands
+    reply("EX3 OK done\r\nTRAILING\r\n")
+    assert {:ok, [{_, ["done"]}]} = Client.exec(client, Request.noop())
+    assert_received :closed
+    assert {:error, :closed} = Client.exec(client, Request.noop())
+  end
+
+  test "IDLE with a time limit ends quietly, and a late refusal of DONE is skipped" do
+    client = client()
+    reply("+ idling\r\n")
+    reply({:error, :timeout})
+    reply("EX1 OK idle ended by the server\r\n")
+    assert {:ok, [{_, [_]}]} = Client.idle(client, 50)
+    assert_received {:sent, "DONE\r\n"}
+    assert_received {:recv, 50}
+
+    reply("DONE BAD unknown command\r\n* 4 EXISTS\r\nEX2 OK done\r\n")
+    assert {:ok, [{"EXISTS", 4}, {_, ["done"]}]} = Client.exec(client, Request.noop())
   end
 
   test "status text that ends like a literal is not one" do

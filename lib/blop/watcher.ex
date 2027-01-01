@@ -15,10 +15,12 @@ defmodule Blop.Watcher do
   The process given as `:notify` then receives `{:blop, event, mailbox_name, data}`:
 
   - `{:blop, :connected, "INBOX", %Blop.Mailbox{}}` - watching has started. This comes again after
-    every reconnection. Mail may have arrived in between, so compare `:exists` or fetch.
+    every reconnection. Mail may have arrived in between, so compare `:exists` or fetch. The
+    counts are nil when Blop cannot read the server's reply.
   - `{:blop, :updated, "INBOX", updates}` - something changed. `updates` has `{"EXISTS", count}`,
     `{"RECENT", count}`, `{"EXPUNGE", sequence}` and, for changed messages, lists such as
-    `[flags: flags]`. It is empty when the server sent something Blop cannot read.
+    `[flags: flags]`. It is empty when the server sent something Blop cannot read. Updates that
+    come in quick succession are put together and reported about once a second.
   - `{:blop, :disconnected, "INBOX", reason}` - the connection was lost or could not be made. It
     is tried again, and this is sent for every failure.
 
@@ -51,7 +53,7 @@ defmodule Blop.Watcher do
     max_backoff: 300_000
   ]
 
-  # an idle that ends sooner without news is not repeated at once
+  # an idle that ends sooner is not repeated at once
   @min_idle 1_000
 
   @doc """
@@ -90,9 +92,11 @@ defmodule Blop.Watcher do
 
   # asking again soon does not help, and may get the account locked
   defp refused?({status, _text}) when status in ["NO", "BAD"], do: true
-  defp refused?(reason), do: is_binary(reason)
+  defp refused?({:parse_error, _reason, rest}), do: rest =~ ~r/^EX\d+ (NO|BAD)\b/m
+  defp refused?(line) when is_binary(line), do: line =~ ~r/\AEX\d+ (NO|BAD)\b/
+  defp refused?(_reason), do: false
 
-  # Returns why the connection ended, and whether an IDLE had succeeded on it.
+  # Returns why the connection ended, and whether it had been of use.
   defp connect(state) do
     case Client.new(client_options(state.client)) do
       {:ok, client} ->
@@ -114,43 +118,57 @@ defmodule Blop.Watcher do
     case Client.exec(client, Request.examine(inspect(state.mailbox))) do
       {:ok, replies} ->
         counts = for {name, count} when is_integer(count) <- replies, into: %{}, do: {name, count}
+        start_idle(client, state, counts)
 
-        notify(state, :connected, %Mailbox{
-          name: state.mailbox,
-          exists: counts["EXISTS"],
-          recent: counts["RECENT"]
-        })
-
-        idle(client, state, false)
+      # text that Blop cannot read, in a reply that may still say OK
+      {:error, {:parse_error, _, _} = reason} ->
+        if refused?(reason), do: {reason, false}, else: start_idle(client, state, %{})
 
       {:error, reason} ->
         {reason, false}
     end
   end
 
-  defp idle(client, state, worked?) do
-    started = System.monotonic_time(:millisecond)
+  defp start_idle(client, state, counts) do
+    notify(state, :connected, %Mailbox{
+      name: state.mailbox,
+      exists: counts["EXISTS"],
+      recent: counts["RECENT"]
+    })
+
+    started = now()
+    reason = idle(client, state)
+    # one that is dropped at once, every time, must not be made again every second
+    {reason, now() - started >= 10 * state.min_backoff}
+  end
+
+  # Returns the reason when the connection is lost.
+  defp idle(client, state) do
+    started = now()
 
     case Client.idle(client, state.idle_timeout) do
       {:ok, replies} ->
-        case Enum.filter(replies, &update?/1) do
-          [] -> Process.sleep(max(started + min_idle(state) - now(), 0))
-          updates -> notify(state, :updated, updates)
-        end
-
-        idle(client, state, true)
+        updates = Enum.filter(replies, &update?/1)
+        if updates != [], do: notify(state, :updated, updates)
+        idle_again(client, state, started)
 
       # the reply was read to its end, so the connection is still good
       {:error, {:parse_error, _reason, _rest}} ->
         notify(state, :updated, [])
-        idle(client, state, true)
+        idle_again(client, state, started)
 
       {:error, reason} ->
-        {reason, worked?}
+        reason
     end
   end
 
-  defp min_idle(state), do: min(@min_idle, state.idle_timeout)
+  # A server may have something to say each time. What happens during the wait is reported by the
+  # next IDLE.
+  defp idle_again(client, state, started) do
+    Process.sleep(max(started + min(@min_idle, state.idle_timeout) - now(), 0))
+    idle(client, state)
+  end
+
   defp now, do: System.monotonic_time(:millisecond)
 
   # Servers also send texts such as "* OK Still here" to keep the connection open.

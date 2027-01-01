@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The reply to `LSUB` is returned as mailboxes, like the one to `LIST`. It used to be returned raw
   and printed as unmatched.
+- An update that the server sends right after a reply is returned with the next command. It used to
+  raise when both arrived in the same read, or was dropped after a rejected APPEND or IDLE.
+- `Client.new/1` no longer shows the password in the error for a missing `:host` or a malformed
+  `:login`. Both are now an `ArgumentError`.
 - A `FETCH` reply or update with a `UID` no longer raises `FunctionClauseError`. The UID is
   returned as `{:uid, number}`.
 
