@@ -9,7 +9,7 @@ IMAP Client for Elixir
 ```elixir
 def deps do
   [
-    {:blop, "~> 0.4"}
+    {:blop, "~> 0.5"}
   ]
 end
 ```
@@ -77,5 +77,21 @@ the part's transfer encoding and are not converted from its charset.
 
 ## Development
 
-[`dev`](https://github.com/princemaple/blop/tree/main/dev) has a small Phoenix app with a mailbox
-page for trying out changes to Blop.
+Working on Blop? [`dev`](https://github.com/princemaple/blop/tree/main/dev) has a preview app: a
+mailbox page, built with Phoenix LiveView, that runs on your copy of Blop.
+
+```sh
+docker compose up -d mail   # optional: a local GreenMail server
+cd dev
+mix deps.get
+mix run --no-halt           # http://localhost:4040
+```
+
+- Edit Blop's source and refresh the page to try the change.
+- See every `Blop.Client` call with its time and result, and the IMAP traffic in the terminal.
+- Load sample messages, or connect to the built-in fake server to see how Blop handles one that
+  misbehaves.
+
+The [preview's README](https://github.com/princemaple/blop/blob/main/dev/README.md) has screenshots
+and explains where things are. Run Blop's own tests with `mix test`, and add `--include integration`
+when the servers of `docker compose up -d` are running.

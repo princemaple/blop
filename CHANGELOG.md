@@ -7,16 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
+### Changed
+
+- **Breaking:** `:timeout` now covers a whole command instead of each read, and the connection and
+  greeting together. A server that sends a few bytes at a time can no longer keep a command waiting
+  forever. A reply that keeps arriving at 8 KB/s or more may take longer, so large downloads are
+  not cut off. APPEND gets a fresh timeout once the message is sent, and IDLE still waits
+  indefinitely for updates. If you fetch over slow connections, you may need a higher `:timeout`.
+- **Breaking:** `send/2` of a custom `:socket_module` must return `:ok` or `{:error, reason}`. The
+  result used to be ignored.
+- After a receive error, a send error or an unexpected reply to APPEND or IDLE, the client closes
+  the socket and further commands return `{:error, :closed}`, even if the socket module does not
+  implement `close/1`. This keeps a late reply from reaching the next command.
+
 ### Fixed
 
-- `:timeout` now covers a whole command instead of each read, and the connection and greeting
-  together. A reply that keeps arriving at 8 KB/s or more may take longer. APPEND gets a fresh
-  timeout once the message is sent. IDLE still waits indefinitely for updates.
-- After a receive error, send error, or out-of-sync continuation reply, the client closes the
-  socket when supported and further commands return `{:error, :closed}` even if the socket module
-  does not implement `close/1`. This keeps a late reply from reaching the next command.
-- APPEND and IDLE accept untagged responses (including literals) before the continuation or the
-  rejection.
+- APPEND and IDLE accept untagged responses, including literals, before the continuation or the
+  rejection, and updates that follow a rejection.
 - Status text that ends in `{n}` is no longer read as the start of a literal.
 - IDLE no longer sends `DONE` when the server has already ended it.
 
