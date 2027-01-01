@@ -423,13 +423,16 @@ defmodule Blop.Client do
   end
 
   @doc """
-  Enter IDLE state and wait for an update.
+  Enter IDLE state and wait for an update, for at most `timeout` milliseconds.
+
+  When the time is up without an update, IDLE is ended and the result has only the server's final
+  reply. The client can be used as usual after that. See `Blop.Watcher` to keep watching a mailbox.
   """
-  def idle(client) do
+  def idle(client, timeout \\ :infinity) do
     with true <- logged_in(client),
          {:ok, command} <- start_command(client, Request.idle()),
          {:ok, rest} <- receive_continuation(command),
-         {:ok, update} <- idle_update(command, rest),
+         {:ok, update} <- idle_update(command, rest, timeout),
          :ok <- maybe_send_done(command, update) do
       receive_response(%{command | deadline: deadline(command.timeout), byte_credit: 0}, update)
     end
@@ -456,8 +459,21 @@ defmodule Blop.Client do
   end
 
   # An update may already have arrived in the same read as the continuation.
-  defp idle_update(command, ""), do: recv(%{command | deadline: :infinity})
-  defp idle_update(_command, update), do: {:ok, update}
+  defp idle_update(command, "", timeout) do
+    case Socket.recv(command.conn, timeout) do
+      {:ok, update} ->
+        {:ok, update}
+
+      {:error, :timeout} when timeout != :infinity ->
+        {:ok, ""}
+
+      {:error, _} = error ->
+        close_client(command)
+        error
+    end
+  end
+
+  defp idle_update(_command, update, _timeout), do: {:ok, update}
 
   @doc """
   Execute an IMAP command with the client.
