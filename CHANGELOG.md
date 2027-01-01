@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ENVELOPE`, no longer raises `ArgumentError`.
 - Replies to `BODY[HEADER.FIELDS (...)]` are read, as are an `INTERNALDATE` on the first nine days
   of a month and a `BODYSTRUCTURE` next to other items. All of these were a `:parse_error`.
+- A message with a header that cannot be read, such as `Date: garbage`, no longer raises and loses
+  all the other messages of the fetch. Only that header is left out. When it is in a part of a
+  multipart message, the body is returned in one piece.
+- Content that is `NIL`, a quoted string or a piece (`BODY[]<0>`) no longer raises, nor do
+  `RFC822.TEXT`, item names in lower case and items Blop does not know.
 - A command that the server refuses returns `{:error, {"NO" | "BAD", text}}` even when another part
   of the reply cannot be read.
 - A `FETCH` reply or update with a `UID` no longer raises `FunctionClauseError`. The UID is

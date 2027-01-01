@@ -24,6 +24,104 @@ defmodule Blop.ParserResponseTest do
     end
   end
 
+  defp fetched(item) do
+    reply = "* 1 FETCH (#{item})\r\nEX1 OK done\r\n"
+    assert {:ok, [items, _tagged]} = reply |> Parser.parse() |> Response.extract()
+    items
+  end
+
+  defp literal(data), do: "{#{byte_size(data)}}\r\n#{data}"
+
+  test "content may be missing, quoted or a part of the whole" do
+    empty = %Mail.Message{headers: %{}, body: ""}
+
+    for item <- ["BODY[]", "BODY[HEADER.FIELDS (X)]", "RFC822", "RFC822.HEADER"],
+        value <- ["NIL", ~s|""|] do
+      assert [%Mail.Message{} = message] = fetched("#{item} #{value}")
+      assert {message.headers, message.body} == {empty.headers, empty.body}
+    end
+
+    assert fetched(~s|BODY[TEXT] "abc"|) == [{:body_section, "TEXT", "abc"}]
+    assert fetched("BODY[1] NIL") == [{:body_section, "1", ""}]
+    assert fetched("RFC822.TEXT " <> literal("abc")) == [{:body_section, "TEXT", "abc"}]
+
+    # a piece that need not start at the headers is not a message
+    assert fetched("BODY[]<0> " <> literal("abc")) == [{:body_section, "<0>", "abc"}]
+    assert fetched(~s|BODY[1]<5> "abc"|) == [{:body_section, "1<5>", "abc"}]
+  end
+
+  test "item names may be in lower case" do
+    assert [{:body_structure, _}] =
+             fetched(~s|bodystructure ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 5 1)|)
+
+    assert [internal_date: {"7", "Jul", "1996", _, _}] =
+             fetched(~s|internaldate " 7-Jul-1996 02:44:25 -0700"|)
+
+    assert [{:flags, [_]}, {:uid, 7}, {:size, 3}] =
+             fetched("flags (\\Seen) uid 7 rfc822.size 3")
+
+    assert [%Mail.Message{}] = fetched(~s|body[header.fields (x)] ""|)
+  end
+
+  test "only the headers that cannot be read are left out of a message" do
+    for bad <- [
+          "Date: garbage",
+          "Date: ",
+          "no colon",
+          "From x@y Mon Jan 1",
+          "X-Word: =?UTF-8?X?abc?=",
+          "Date: garbage\r\n folded"
+        ],
+        {before, later} <- [{"", "\r\n"}, {"To: b@example.com\r\n", "\r\n"}] do
+      raw = "#{before}#{bad}#{later}Subject: 你好\r\nX-Long: a\r\n b\r\n\r\nBody 世界"
+
+      assert [%Mail.Message{headers: headers, body: "Body 世界"}] =
+               fetched("BODY[] " <> literal(raw))
+
+      assert headers["subject"] == "你好"
+      assert headers["x-long"] =~ "b"
+      assert Map.has_key?(headers, "to") == (before != "")
+      refute Map.has_key?(headers, "date")
+    end
+  end
+
+  test "one bad message does not lose the others" do
+    replies =
+      for {date, n} <- [{"Fri, 01 Jan 2027 00:00:00 +0000", 1}, {"garbage", 2}, {"", 3}] do
+        "* #{n} FETCH (BODY[] #{literal("Subject: #{n}\r\nDate: #{date}\r\n\r\nb")})\r\n"
+      end
+
+    reply = Enum.join(replies) <> "EX1 OK done\r\n"
+    assert {:ok, messages} = reply |> Parser.parse() |> Response.extract()
+
+    assert ["1", "2", "3"] ==
+             for(
+               %Mail.Message{headers: headers} <- List.flatten(messages),
+               do: headers["subject"]
+             )
+  end
+
+  test "a part with headers that cannot be read leaves the body as it was sent" do
+    body = "--x\r\nDate: garbage\r\nContent-Type: text/plain\r\n\r\nhi 世界\r\n--x--\r\n"
+    raw = "Subject: a\r\nContent-Type: multipart/mixed; boundary=\"x\"\r\n\r\n" <> body
+
+    assert [%Mail.Message{headers: %{"subject" => "a"}, body: ^body}] =
+             fetched("BODY[] " <> literal(raw))
+  end
+
+  test "a small message does not keep the whole reply in memory" do
+    big = literal(:binary.copy("x", 1_000_000))
+
+    assert [%Mail.Message{body: body}, {:body_section, "1", part} | _] =
+             fetched(
+               "BODY[] #{literal("Subject: a\r\n\r\n" <> :binary.copy("b", 300))} " <>
+                 "BODY[1] #{literal(:binary.copy("p", 300))} BODY[2] #{big}"
+             )
+
+    assert :binary.referenced_byte_size(body) < 1_000
+    assert :binary.referenced_byte_size(part) < 1_000
+  end
+
   test "an INTERNALDATE has a space before a day with one digit" do
     for {sent, day} <- [{" 7", "7"}, {"17", "17"}] do
       reply =

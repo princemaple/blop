@@ -68,7 +68,8 @@ defmodule Blop.Parser do
   defparsecp :nz_number,
              integer(min: 1) |> unwrap_and_tag(:nz_number)
 
-  # The data is cut out in one piece, because it can be a large message.
+  # The data is cut out in one piece, because it can be a large message. It is copied, so that a
+  # small one which is kept does not keep the whole reply in memory.
   defparsecp :literal,
              ignore(string("{"))
              |> parsec(:number)
@@ -79,7 +80,7 @@ defmodule Blop.Parser do
   defp take_literal(rest, [number: size], context, _line, _offset) do
     if byte_size(rest) >= size do
       {data, rest} = :erlang.split_binary(rest, size)
-      {rest, [data, {:number, size}], context}
+      {rest, [:binary.copy(data), {:number, size}], context}
     else
       {:error, "expected #{size} bytes of data"}
     end
