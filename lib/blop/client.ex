@@ -478,7 +478,7 @@ defmodule Blop.Client do
   defp finish_idle(command, untagged) do
     with {:ok, kind, response, command} <- read_response(command) do
       case kind do
-        :tagged -> command |> finish_reply([response | untagged]) |> extract()
+        :tagged -> command |> finish_reply([response | untagged]) |> extract(command.tag)
         _ -> finish_idle(command, [response | untagged])
       end
     end
@@ -519,10 +519,20 @@ defmodule Blop.Client do
     {client, %{client | tag_number: client.tag_number + 1, buffer: ""}}
   end
 
-  defp receive_response(command, untagged), do: command |> read_reply(untagged) |> extract()
+  defp receive_response(command, untagged),
+    do: command |> read_reply(untagged) |> extract(command.tag)
 
-  defp extract({:ok, reply}), do: reply |> Parser.response() |> Response.extract()
-  defp extract({:error, _} = error), do: error
+  defp extract({:error, _} = error, _tag), do: error
+
+  defp extract({:ok, reply}, tag) do
+    with {:error, {:parse_error, _, _}} = error <- reply |> Parser.parse() |> Response.extract() do
+      # the command was refused, whatever else is in the reply
+      case tagged_status(reply, tag) do
+        {:error, {status, text}} -> {:error, {status, [text]}}
+        _ -> error
+      end
+    end
+  end
 
   defp imap_send_raw(command, message) do
     Logger.debug(">>> #{redact(message)}")

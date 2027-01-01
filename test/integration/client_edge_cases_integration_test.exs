@@ -292,7 +292,7 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
       assert {:ok, [msg, _tagged]} =
                Client.exec(client, Request.fetch("1", "(FLAGS RFC822.SIZE INTERNALDATE)"))
 
-      assert msg[:internal_date] == {["1", "7"], "Jul", "2024", "02:44:25", "+0000"}
+      assert msg[:internal_date] == {"17", "Jul", "2024", "02:44:25", "+0000"}
       assert is_integer(msg[:size])
 
       flags =
@@ -954,6 +954,23 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
       assert renamed in Enum.map(Client.list(client), & &1.name)
       assert {:ok, _} = Client.exec(client, Request.delete(renamed))
       refute renamed in Enum.map(Client.list(client), & &1.name)
+    end
+
+    test "chosen headers, the date and the structure can be fetched with exec" do
+      {_user, client} = login!()
+      Client.list(client)
+      message = raw_message("chosen", "b")
+      date = " 7-Jul-2026 02:44:25 +0000"
+      {:ok, _} = Client.append(client, "INBOX", message, [], date)
+      Client.select(client, "INBOX")
+
+      items = "(INTERNALDATE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (SUBJECT)])"
+      assert {:ok, [fetched | _]} = Client.exec(client, Request.fetch(1, items))
+      # GreenMail sends 07 and not a space before the 7
+      assert {"07", "Jul", "2026", _, _} = fetched[:internal_date]
+      assert fetched[:body_structure]
+      assert %Mail.Message{headers: headers} = List.last(fetched)
+      assert headers == %{"subject" => "chosen"}
     end
 
     test "the subject in an ENVELOPE may have quotes and backslashes" do

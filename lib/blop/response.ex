@@ -140,6 +140,10 @@ defmodule Blop.Response do
     end
   end
 
+  # `Blop.Client.fetch_structure/2` has a better form of it
+  defp extract_msg_att(["BODY", {:body, body}]), do: {:body_structure, body}
+  defp extract_msg_att(["BODY", "STRUCTURE", {:body, body}]), do: {:body_structure, body}
+
   defp extract_msg_att(["FLAGS" | flags]) do
     {:flags, Enum.reject(flags, &(&1 in ~w|( )|))}
   end

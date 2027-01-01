@@ -7,9 +7,44 @@ defmodule Blop.ParserResponseTest do
     body = "Subject: x\r\n\r\nnaïve 世界\r\n"
     reply = "* 1 FETCH (BODY[] {#{byte_size(body)}}\r\n#{body})\r\nEX1 OK done\r\n"
 
-    assert {:ok, [fetched, _tagged]} = reply |> Parser.response() |> Response.extract()
+    assert {:ok, [fetched, _tagged]} = reply |> Parser.parse() |> Response.extract()
     assert [%Mail.Message{body: text}] = List.flatten([fetched])
     assert String.trim(text) == "naïve 世界"
+  end
+
+  test "chosen header fields are read" do
+    header = "Subject: a\r\n\r\n"
+
+    for section <- ["HEADER", "HEADER.FIELDS (SUBJECT)", "HEADER.FIELDS.NOT (TO CC)"] do
+      reply =
+        "* 1 FETCH (BODY[#{section}] {#{byte_size(header)}}\r\n#{header})\r\nEX1 OK done\r\n"
+
+      assert {:ok, [[%Mail.Message{headers: %{"subject" => "a"}}], _tagged]} =
+               reply |> Parser.parse() |> Response.extract()
+    end
+  end
+
+  test "an INTERNALDATE has a space before a day with one digit" do
+    for {sent, day} <- [{" 7", "7"}, {"17", "17"}] do
+      reply =
+        ~s|* 1 FETCH (INTERNALDATE "#{sent}-Jul-1996 02:44:25 -0700")| <> "\r\nEX1 OK done\r\n"
+
+      assert {:ok, [[internal_date: {^day, "Jul", "1996", "02:44:25", "-0700"}], _tagged]} =
+               reply |> Parser.parse() |> Response.extract()
+    end
+  end
+
+  test "a BODYSTRUCTURE can be fetched along with other items" do
+    text = ~S|("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" 5 1)|
+    pdf = ~S|("APPLICATION" "PDF" NIL NIL NIL "BASE64" 5)|
+    nested = ~s|((#{text}#{text} "ALTERNATIVE")#{pdf} "MIXED")|
+
+    for structure <- [text, pdf, nested], item <- ["BODY", "BODYSTRUCTURE"] do
+      reply = "* 1 FETCH (RFC822.SIZE 9 #{item} #{structure})\r\nEX1 OK done\r\n"
+
+      assert {:ok, [[{:size, 9}, {:body_structure, _}], _tagged]} =
+               reply |> Parser.parse() |> Response.extract()
+    end
   end
 
   test "escaped quotes and backslashes in quoted strings are read" do
@@ -20,7 +55,7 @@ defmodule Blop.ParserResponseTest do
     reply = "* 1 FETCH (ENVELOPE #{envelope})\r\nEX1 OK done\r\n"
 
     assert {:ok, [[{:envelope, fields}], _tagged]} =
-             reply |> Parser.response() |> Response.extract()
+             reply |> Parser.parse() |> Response.extract()
 
     assert fields[:env_subject] == [plain]
     assert inspect(fields[:env_from]) =~ inspect(plain)
@@ -28,14 +63,14 @@ defmodule Blop.ParserResponseTest do
     reply = ~S|* LIST () "\\" "a\"b"| <> "\r\n* LIST () \"/\" \"\"\r\nEX1 OK done\r\n"
 
     assert {:ok, [{:mailbox, ~S|a"b|, "\\", []}, {:mailbox, "", "/", []}, _tagged]} =
-             reply |> Parser.response() |> Response.extract()
+             reply |> Parser.parse() |> Response.extract()
   end
 
   test "extract returns an error for a reply the grammar rejects" do
     reply = "EX1 UNHEARD OF\r\n"
 
-    assert {:error, {:parse_error, _reason, ^reply}} =
-             reply |> Parser.response() |> Response.extract()
+    assert {:error, {:parse_error, _reason, "UNHEARD OF\r\n"}} =
+             reply |> Parser.parse() |> Response.extract()
   end
 
   describe "non-UTF-8 bytes in a message" do
@@ -43,7 +78,7 @@ defmodule Blop.ParserResponseTest do
 
     defp fetch(raw) do
       reply = "* 1 FETCH (BODY[] {#{byte_size(raw)}}\r\n#{raw})\r\nEX1 OK done\r\n"
-      {:ok, [fetched, _tagged]} = reply |> Parser.response() |> Response.extract()
+      {:ok, [fetched, _tagged]} = reply |> Parser.parse() |> Response.extract()
       [%Mail.Message{} = message] = List.flatten([fetched])
       message
     end
@@ -94,7 +129,7 @@ defmodule Blop.ParserResponseTest do
     end
 
     defp extract!(reply) do
-      {:ok, [fetched, _tagged]} = reply |> Parser.response() |> Response.extract()
+      {:ok, [fetched, _tagged]} = reply |> Parser.parse() |> Response.extract()
       fetched
     end
 

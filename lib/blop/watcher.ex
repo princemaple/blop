@@ -92,7 +92,6 @@ defmodule Blop.Watcher do
 
   # asking again soon does not help, and may get the account locked
   defp refused?({status, _text}) when status in ["NO", "BAD"], do: true
-  defp refused?({:parse_error, _reason, rest}), do: rest =~ ~r/^EX\d+ (NO|BAD)\b/m
   defp refused?(line) when is_binary(line), do: line =~ ~r/\AEX\d+ (NO|BAD)\b/
   defp refused?(_reason), do: false
 
@@ -120,9 +119,9 @@ defmodule Blop.Watcher do
         counts = for {name, count} when is_integer(count) <- replies, into: %{}, do: {name, count}
         start_idle(client, state, counts)
 
-      # text that Blop cannot read, in a reply that may still say OK
-      {:error, {:parse_error, _, _} = reason} ->
-        if refused?(reason), do: {reason, false}, else: start_idle(client, state, %{})
+      # not refused, but there is something in the reply that Blop cannot read
+      {:error, {:parse_error, _reason, _rest}} ->
+        start_idle(client, state, %{})
 
       {:error, reason} ->
         {reason, false}

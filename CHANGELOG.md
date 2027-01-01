@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Blop needs `abnf_parsec` 2.2. The reason in a `:parse_error` says which part of the reply was
+  expected, and the rest starts where reading failed. It used to start further back.
+- Messages are read much faster: 5 MB took over 2 seconds and now takes a few milliseconds, not
+  counting the decoding of the message. Blop also compiles in less than half the time.
+- The day in `:internal_date` is a string such as `"17"`. It used to be a list, `["1", "7"]`.
 - An `EXPUNGE` update is returned as `{"EXPUNGE", sequence}`, like `{"EXISTS", count}`. It used to
   be returned raw and printed.
 
@@ -33,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fail.
 - A quoted string with a quote or a backslash in it, such as the subject `Re: "hello"` in an
   `ENVELOPE`, no longer raises `ArgumentError`.
+- Replies to `BODY[HEADER.FIELDS (...)]` are read, as are an `INTERNALDATE` on the first nine days
+  of a month and a `BODYSTRUCTURE` next to other items. All of these were a `:parse_error`.
+- A command that the server refuses returns `{:error, {"NO" | "BAD", text}}` even when another part
+  of the reply cannot be read.
 - A `FETCH` reply or update with a `UID` no longer raises `FunctionClauseError`. The UID is
   returned as `{:uid, number}`.
 
