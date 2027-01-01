@@ -3,6 +3,8 @@ defmodule Blop.Client do
 
   require Logger
 
+  @min_bytes_per_ms 8
+
   defstruct [
     :conn,
     :capability,
@@ -37,8 +39,10 @@ defmodule Blop.Client do
   - `:login` - A tuple with the username and password. This will be used to log in automatically
     after the client is created. Users can also call `Client.login/3` manually.
   - `:timeout` - Milliseconds for the connection and greeting together, then for each
-    command. Partial replies and the APPEND continuation do not restart the timer.
-    IDLE waits indefinitely for an update and gets a fresh timeout for DONE.
+    command. A reply that keeps arriving at 8 KB/s or more may take longer, so large fetches
+    are not cut off, but a trickle of data does not extend the time.
+    APPEND gets a fresh timeout once the message is sent. IDLE waits indefinitely for an
+    update and gets a fresh timeout for DONE.
     Default is 30_000. Pass `:infinity` to wait forever.
 
   Returns `{:ok, client}`, or `{:error, reason}` when the connection, the greeting or the
@@ -369,7 +373,8 @@ defmodule Blop.Client do
     with {:ok, command} <- start_command(client, Request.append(params)),
          {:ok, rest} <- receive_continuation(command) do
       imap_send_raw(command.conn, content <> "\r\n")
-      receive_response(command, rest)
+      # A slow upload must not use up the time to read the reply: the message may be stored.
+      receive_response(%{command | deadline: deadline(command.timeout)}, rest)
     end
   end
 
@@ -382,8 +387,19 @@ defmodule Blop.Client do
          {:ok, rest} <- receive_continuation(command),
          {:ok, update} <- idle_update(command, rest) do
       command = %{command | deadline: deadline(command.timeout)}
-      imap_send_raw(command.conn, "DONE\r\n")
+      # DONE after the server ended IDLE itself would be answered as a command of its own.
+      unless tagged_reply_started?(update, command.tag <> " ") do
+        imap_send_raw(command.conn, "DONE\r\n")
+      end
+
       receive_response(command, update)
+    end
+  end
+
+  defp tagged_reply_started?(data, tag_part) do
+    case scan_reply(data, tag_part, %{line: "", skip: 0}) do
+      :done -> true
+      {:more, %{line: line}} -> String.starts_with?(line, tag_part)
     end
   end
 
@@ -441,6 +457,15 @@ defmodule Blop.Client do
     if timeout > 0, do: {:ok, timeout}, else: {:error, :timeout}
   end
 
+  # Data arriving at @min_bytes_per_ms or faster keeps a command alive, never for more than one
+  # timeout ahead.
+  defp extend_deadline(%{deadline: :infinity} = command, _bytes), do: command
+
+  defp extend_deadline(%{deadline: deadline, timeout: timeout} = command, bytes) do
+    extended = min(deadline + div(bytes, @min_bytes_per_ms), deadline(timeout))
+    %{command | deadline: max(deadline, extended)}
+  end
+
   defp recv(%{conn: conn, agent: agent, deadline: deadline}) do
     with {:ok, timeout} <- remaining(deadline),
          {:ok, _} = reply <- Socket.recv(conn, timeout),
@@ -449,31 +474,39 @@ defmodule Blop.Client do
       reply
     else
       {:error, _} = error ->
-        # Even without close/1, a late reply must never reach another command.
-        if agent, do: Agent.update(agent, &%{&1 | closed: true})
         Socket.close(conn)
+        # Even without close/1, a late reply must never reach another command.
+        if agent, do: mark_closed(agent)
         error
     end
   end
 
-  defp receive_continuation(command) do
-    case receive_line(command) do
-      {:ok, "+" <> _, rest} -> {:ok, rest}
+  # The owner may have stopped the agent while this process was waiting for data.
+  defp mark_closed(agent) do
+    Agent.update(agent, &%{&1 | closed: true})
+  catch
+    :exit, _ -> :ok
+  end
+
+  # Untagged lines may come before the continuation. They are returned with the data after it.
+  defp receive_continuation(command, buffer \\ "", untagged \\ "") do
+    case receive_line(command, buffer) do
+      {:ok, "+" <> _, rest} -> {:ok, untagged <> rest}
+      {:ok, "*" <> _ = line, rest} -> receive_continuation(command, rest, untagged <> line)
       {:ok, other, _} -> {:error, other}
       error -> error
     end
   end
 
-  defp receive_line(command, chunks \\ []) do
-    with {:ok, chunk} <- recv(command) do
-      case :binary.split(chunk, "\n") do
-        [_] ->
-          receive_line(command, [chunk | chunks])
+  defp receive_line(command, buffer \\ "") do
+    case :binary.split(buffer, "\n") do
+      [line, rest] ->
+        {:ok, line <> "\n", rest}
 
-        [last, rest] ->
-          line = [last <> "\n" | chunks] |> Enum.reverse() |> IO.iodata_to_binary()
-          {:ok, line, rest}
-      end
+      [_] ->
+        with {:ok, chunk} <- recv(command) do
+          receive_line(command, buffer <> chunk)
+        end
     end
   end
 
@@ -494,7 +527,10 @@ defmodule Blop.Client do
       {:more, scan} ->
         with {:ok, next} <- recv(command) do
           Logger.debug("<<<\n#{next}")
-          assemble_msg(command, next, chunks, scan)
+
+          command
+          |> extend_deadline(byte_size(next))
+          |> assemble_msg(next, chunks, scan)
         end
     end
   end

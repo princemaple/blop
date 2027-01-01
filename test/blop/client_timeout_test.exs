@@ -99,7 +99,43 @@ defmodule Blop.ClientTimeoutTest do
     assert second < first
   end
 
-  test "APPEND shares a deadline across the continuation and tagged reply" do
+  test "data arriving steadily extends the deadline, by at most one timeout" do
+    client = client()
+    Agent.update(client, &%{&1 | timeout: 200})
+    body = String.duplicate("x", 4_000)
+
+    reply("* 1 FETCH (BODY[1] {20000}\r\n")
+
+    for _ <- 1..5 do
+      reply(fn _ ->
+        Process.sleep(60)
+        {:ok, body}
+      end)
+    end
+
+    reply(")\r\nEX1 OK done\r\n")
+
+    assert {:ok, bytes} = Client.fetch_section(client, 1, "1")
+    assert byte_size(bytes) == 20_000
+    for _ <- 1..7, do: assert_received({:recv, timeout} when timeout <= 200)
+  end
+
+  test "a trickle inside a literal does not extend the deadline" do
+    client = client()
+    Agent.update(client, &%{&1 | timeout: 100})
+    reply("* 1 FETCH (BODY[1] {20000}\r\n")
+
+    for _ <- 1..20 do
+      reply(fn _ ->
+        Process.sleep(20)
+        {:ok, "x"}
+      end)
+    end
+
+    assert {:error, :timeout} = Client.fetch_section(client, 1, "1")
+  end
+
+  test "APPEND gets a fresh deadline for the reply once the message is sent" do
     client = client()
     partial("+ go")
     partial(" ahead\r\n")
@@ -109,7 +145,59 @@ defmodule Blop.ClientTimeoutTest do
     assert_received {:recv, first}
     assert_received {:recv, second}
     assert_received {:recv, third}
-    assert second < first and third < second
+    assert second < first and third > second
+  end
+
+  test "APPEND and IDLE skip untagged lines before the continuation" do
+    client = client()
+    reply("* 23 EXISTS\r\n+ go ahead\r\n")
+    reply("EX1 OK done\r\n")
+    assert {:ok, [{"EXISTS", 23} | _]} = Client.append(client, "INBOX", "body")
+    assert_received {:sent, "body\r\n"}
+
+    reply("* 24 EXISTS\r\n")
+    reply("+ idling\r\n")
+    reply("EX2 OK done\r\n")
+    assert {:ok, [{"EXISTS", 24} | _]} = Client.idle(client)
+  end
+
+  test "a rejection after an untagged line is the error" do
+    client = client()
+    reply("* 23 EXISTS\r\nEX1 NO [TRYCREATE] no such mailbox\r\n")
+
+    assert {:error, "EX1 NO [TRYCREATE] no such mailbox\r\n"} =
+             Client.append(client, "Missing", "body")
+
+    refute_received {:sent, "body\r\n"}
+  end
+
+  test "DONE is not sent when the server ends IDLE itself" do
+    client = client()
+    reply("+ idling\r\n")
+    reply("* 1 EXISTS\r\nEX1 OK idle ended\r\n")
+    assert {:ok, [{"EXISTS", 1} | _]} = Client.idle(client)
+
+    reply("+ idling\r\n")
+    reply("EX2 OK idle")
+    reply(" ended\r\n")
+    assert {:ok, _} = Client.idle(client)
+    refute_received {:sent, "DONE\r\n"}
+
+    reply("EX3 OK done\r\n")
+    assert {:ok, _} = Client.exec(client, Request.noop())
+  end
+
+  test "a receive error is returned when the agent was stopped meanwhile" do
+    client = client(socket_module: ClosableSocket)
+    reply("+ idling\r\n")
+
+    reply(fn _ ->
+      Agent.stop(client)
+      {:error, :closed}
+    end)
+
+    assert {:error, :closed} = Client.idle(client)
+    assert_received :closed
   end
 
   test "only the wait for an IDLE update is unlimited" do
