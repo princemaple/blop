@@ -14,7 +14,12 @@ defmodule Blop.ClientTimeoutTest do
 
     def send(pid, data) do
       Kernel.send(pid, {:sent, data})
-      :ok
+
+      receive do
+        {:send_result, result} -> result
+      after
+        0 -> :ok
+      end
     end
 
     def recv(pid, 0, timeout) do
@@ -292,5 +297,119 @@ defmodule Blop.ClientTimeoutTest do
       assert {:error, :econnreset} = command.(client)
       assert {:error, :closed} = Client.exec(client, Request.noop())
     end
+  end
+
+  test "DONE is not sent when the server's tagged reply is split inside the tag" do
+    client = client()
+
+    reply("+ idling\r\n")
+    reply("EX1")
+    reply(" OK idle ended\r\n")
+    assert {:ok, _} = Client.idle(client)
+    refute_received {:sent, "DONE\r\n"}
+
+    reply("+ idling\r\n")
+    reply("* 1 EXISTS\r\nE")
+    reply("X2 OK idle ended\r\n")
+    assert {:ok, [{"EXISTS", 1} | _]} = Client.idle(client)
+    refute_received {:sent, "DONE\r\n"}
+
+    reply("EX3 OK done\r\n")
+    assert {:ok, _} = Client.exec(client, Request.noop())
+  end
+
+  test "APPEND and IDLE skip untagged literals before the continuation" do
+    client = client()
+    literal = "+ not a continuation\r\nEX1 NO not a rejection\r\n"
+
+    reply("* 1 FETCH (BODY[1] {#{byte_size(literal)}}\r\n+ not a")
+    reply(" continuation\r\nEX1 NO not a rejection\r\n)\r\n+ go ahead\r\n")
+    reply("EX1 OK done\r\n")
+
+    assert {:ok, [[{:body_section, "1", ^literal}] | _]} =
+             Client.append(client, "INBOX", "body")
+
+    assert_received {:sent, "body\r\n"}
+
+    reply("* 1 FETCH (BODY[1] {#{byte_size(literal)}}\r\n#{literal})\r\n")
+    reply("+ idling\r\n")
+    reply("EX2 OK done\r\n")
+
+    assert {:ok, [[{:body_section, "1", ^literal}] | _]} = Client.idle(client)
+  end
+
+  test "a clean tagged rejection keeps the client open, but unexpected or trailing data closes it" do
+    client = client(socket_module: ClosableSocket)
+    reply("EX1 NO [TRYCREATE] no such mailbox\r\n")
+
+    assert {:error, "EX1 NO [TRYCREATE] no such mailbox\r\n"} =
+             Client.append(client, "Missing", "body")
+
+    refute_received :closed
+    reply("EX2 OK done\r\n")
+    assert {:ok, _} = Client.exec(client, Request.noop())
+
+    # An untagged/malformed unexpected line leaves framing uncertain and must close the client.
+    reply("UNEXPECTED\r\n")
+    assert {:error, "UNEXPECTED\r\n"} = Client.append(client, "INBOX", "body")
+    assert_received :closed
+    assert {:error, :closed} = Client.exec(client, Request.noop())
+
+    # A tagged rejection followed by trailing data in the same read must also close the client.
+    client = client(socket_module: ClosableSocket)
+    reply("EX1 NO rejected\r\nTRAILING\r\n")
+    assert {:error, "EX1 NO rejected\r\n"} = Client.append(client, "INBOX", "body")
+    assert_received :closed
+    assert {:error, :closed} = Client.exec(client, Request.noop())
+  end
+
+  test "small chunks arriving at 8 KB/s or faster still extend the deadline" do
+    client = client()
+    Agent.update(client, &%{&1 | timeout: 150})
+
+    reply("* 1 FETCH (BODY[1] {10000}\r\n")
+
+    for _ <- 1..5 do
+      reply(fn _ ->
+        Process.sleep(40)
+        {:ok, "xxxx"}
+      end)
+
+      for _ <- 1..499, do: reply("xxxx")
+    end
+
+    reply(")\r\nEX1 OK done\r\n")
+
+    assert {:ok, bytes} = Client.fetch_section(client, 1, "1")
+    assert byte_size(bytes) == 10_000
+  end
+
+  test "send errors close and invalidate the client at every stage" do
+    # Failure on the initial command send.
+    client = client(socket_module: ClosableSocket)
+    send(self(), {:send_result, {:error, :econnreset}})
+    assert {:error, :econnreset} = Client.exec(client, Request.noop())
+    assert_received :closed
+    refute_received {:recv, _}
+    assert {:error, :closed} = Client.exec(client, Request.noop())
+
+    # Failure when sending the APPEND literal body.
+    client = client(socket_module: ClosableSocket)
+    reply("+ go ahead\r\n")
+    send(self(), {:send_result, :ok})
+    send(self(), {:send_result, {:error, :epipe}})
+    assert {:error, :epipe} = Client.append(client, "INBOX", "body")
+    assert_received :closed
+    assert {:error, :closed} = Client.exec(client, Request.noop())
+
+    # Failure when sending DONE in IDLE.
+    client = client(socket_module: ClosableSocket)
+    reply("+ idling\r\n")
+    reply("* 1 EXISTS\r\n")
+    send(self(), {:send_result, :ok})
+    send(self(), {:send_result, {:error, :closed}})
+    assert {:error, :closed} = Client.idle(client)
+    assert_received :closed
+    assert {:error, :closed} = Client.exec(client, Request.noop())
   end
 end
