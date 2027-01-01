@@ -13,7 +13,7 @@ defmodule Blop.Response do
       {:error, {rejection, error}}
   end
 
-  # e.g. a reply with non-ASCII text, which the ABNF grammar does not accept
+  # e.g. a kind of response that the ABNF grammar does not have
   def extract({:error, reason, rest, _, _, _}) do
     {:error, {:parse_error, reason, rest}}
   end
@@ -76,6 +76,12 @@ defmodule Blop.Response do
     message
   end
 
+  defp extract_message_data(
+         {:response_data, ["*", {:message_data, [{:nz_number, number}, "EXPUNGE"]}]}
+       ) do
+    {"EXPUNGE", number}
+  end
+
   # For FETCH response
   defp extract_message_data(
          {:response_data,
@@ -136,6 +142,10 @@ defmodule Blop.Response do
 
   defp extract_msg_att(["FLAGS" | flags]) do
     {:flags, Enum.reject(flags, &(&1 in ~w|( )|))}
+  end
+
+  defp extract_msg_att(["UID", {:uniqueid, [nz_number: number]}]) do
+    {:uid, number}
   end
 
   defp extract_msg_att(["RFC822.SIZE", {:number, number}]) do

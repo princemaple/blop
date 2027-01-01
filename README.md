@@ -55,8 +55,24 @@ Client.create(client, "New Mailbox")
 Client.list(client)
 ```
 
-Keep a list of favourite mailboxes on the server. This does not report new mail; `Client.idle/1`
-waits for that:
+Get a message when new mail arrives, with a process that keeps its own connection and connects
+again when it is lost:
+
+```elixir
+children = [
+  {Blop.Watcher,
+   client: fn -> [host: "imap.my.host", login: {"me@my.host", "my_strong_password"}] end,
+   mailbox: "INBOX",
+   notify: MyApp.Mail}
+]
+
+# MyApp.Mail receives
+{:blop, :updated, "INBOX", [{"EXISTS", 24}]}
+```
+
+See `Blop.Watcher` for the other messages and the options.
+
+Keep a list of favourite mailboxes on the server. This does not report new mail:
 
 ```elixir
 Client.subscribe(client, "New Mailbox")

@@ -691,6 +691,39 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
     end
   end
 
+  describe "watcher" do
+    test "reports mail that arrives and is deleted, every time" do
+      {user, client} = login!()
+      options = [host: @host, port: @port, login: {user, "pass"}] ++ @conn_opts
+
+      start_supervised!({Blop.Watcher, client: options, notify: self(), idle_timeout: 300})
+      assert_receive {:blop, :connected, "INBOX", %Mailbox{exists: 0}}, 5_000
+
+      for n <- 1..3 do
+        # long enough for IDLE to have been renewed
+        Process.sleep(400)
+        {:ok, _} = Client.append(client, "INBOX", raw_message("n#{n}", "b"))
+        assert_receive {:blop, :updated, "INBOX", [_ | _] = updates}, 5_000
+        assert {"EXISTS", n} in updates
+      end
+
+      Client.list(client)
+      %Mailbox{exists: 3} = Client.select(client, "INBOX")
+      {:ok, _} = Client.exec(client, Request.store(1, "+FLAGS", "(\\Deleted)"))
+      {:ok, _} = Client.exec(client, Request.expunge())
+      assert eventually_expunged?()
+      refute_received {:blop, :disconnected, _, _}
+    end
+
+    defp eventually_expunged? do
+      receive do
+        {:blop, :updated, "INBOX", updates} -> {"EXPUNGE", 1} in updates or eventually_expunged?()
+      after
+        5_000 -> false
+      end
+    end
+  end
+
   describe "timeouts and closed connections (scripted server)" do
     test "a server that never sends the greeting times out" do
       {port, _} = fake_server(fn _socket -> Process.sleep(1_000) end)
@@ -923,13 +956,14 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
       refute renamed in Enum.map(Client.list(client), & &1.name)
     end
 
-    test "a reply with non-ASCII text is returned as an error instead of crashing" do
+    test "a refusal with non-ASCII text is returned like any other" do
       {_user, client} = login!()
       name = "&AOk-" <> uniq("dup")
       :ok = Client.create(client, name)
 
-      # GreenMail echoes the folder name as Latin-1, which the grammar does not accept
-      assert {:error, _} = Client.create(client, name)
+      # GreenMail echoes the folder name as Latin-1
+      assert {:error, {"NO", [text]}} = Client.create(client, name)
+      assert text =~ "already exists"
       assert {:ok, _} = Client.exec(client, Request.noop())
     end
 

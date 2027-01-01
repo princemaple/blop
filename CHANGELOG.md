@@ -11,11 +11,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Client.subscribe/2`, `Client.unsubscribe/2` and `Client.list_subscribed/3` manage the list of
   subscribed mailboxes that the server keeps for the account.
+- `Blop.Watcher` watches a mailbox with IDLE on its own connection, sends a message to a process
+  when it changes, and connects again when the connection is lost.
+- `Client.idle/2` takes the longest time to wait for an update.
+
+### Changed
+
+- An `EXPUNGE` update is returned as `{"EXPUNGE", sequence}`, like `{"EXISTS", count}`. It used to
+  be returned raw and printed.
 
 ### Fixed
 
 - The reply to `LSUB` is returned as mailboxes, like the one to `LIST`. It used to be returned raw
   and printed as unmatched.
+- An update that the server sends right after a reply is returned with the next command. It used to
+  raise when both arrived in the same read, or was dropped after a rejected APPEND or IDLE.
+- `Client.new/1` no longer shows the password in the error for a missing `:host` or a malformed
+  `:login`. Both are now an `ArgumentError`.
+- Status texts, quoted strings and mailbox names outside ASCII are accepted and returned as the
+  server sent them. Such a reply used to be a `:parse_error`, which also made a successful login
+  fail.
+- A `FETCH` reply or update with a `UID` no longer raises `FunctionClauseError`. The UID is
+  returned as `{:uid, number}`.
 
 ## [0.5.0] - 2027-01-01
 

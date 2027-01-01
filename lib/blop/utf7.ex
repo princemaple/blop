@@ -27,8 +27,9 @@ defmodule Blop.UTF7 do
     do_decode(rest2, [decoded | acc])
   end
 
-  defp do_decode(<<char::utf8, rest::binary>>, acc) do
-    do_decode(rest, [<<char::utf8>> | acc])
+  # a server may send names that are not encoded, in any charset
+  defp do_decode(<<byte, rest::binary>>, acc) do
+    do_decode(rest, [byte | acc])
   end
 
   defp extract_b64("-" <> rest, acc), do: {acc |> Enum.reverse() |> to_string, rest}
