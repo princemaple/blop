@@ -142,6 +142,55 @@ defmodule Blop.ClientTest do
       assert [%Blop.Mailbox{name: "INBOX"}] = result
     end
 
+    test "subscribe and unsubscribe", %{client: client} do
+      Agent.update(client, fn state -> Map.put(state, :logged_in, true) end)
+
+      for {name, function} <- [
+            {"SUBSCRIBE", &Client.subscribe/2},
+            {"UNSUBSCRIBE", &Client.unsubscribe/2}
+          ],
+          {status, expected} <- [
+            {"OK done", :ok},
+            {"NO no such mailbox", {:error, {"NO", ["no such mailbox"]}}}
+          ] do
+        task = Task.async(fn -> function.(client, "My Folder") end)
+
+        assert_receive {:server_received, cmd}
+        [tag, rest] = String.split(cmd, " ", parts: 2)
+        assert rest == ~s(#{name} "My Folder"\r\n)
+
+        assert_receive {:server_get_reply, caller}
+        send(caller, {:socket_reply, "#{tag} #{status}\r\n"})
+        assert Task.await(task) == expected
+      end
+    end
+
+    test "list_subscribed leaves the mailboxes of the client alone", %{client: client} do
+      listed = [%Blop.Mailbox{name: "INBOX", exists: 3}]
+      Agent.update(client, &%{&1 | logged_in: true, mailboxes: listed})
+
+      task = Task.async(fn -> Client.list_subscribed(client) end)
+
+      assert_receive {:server_received, cmd}
+      [tag, rest] = String.split(cmd, " ", parts: 2)
+      assert rest == ~s(LSUB "" *\r\n)
+
+      assert_receive {:server_get_reply, caller}
+
+      send(
+        caller,
+        {:socket_reply,
+         ~s|* LSUB () "/" "INBOX"\r\n* LSUB (\\Noselect) "/" "My Folder"\r\n#{tag} OK done\r\n|}
+      )
+
+      assert Task.await(task) == [
+               %Blop.Mailbox{name: "INBOX", delimiter: "/", flags: []},
+               %Blop.Mailbox{name: "My Folder", delimiter: "/", flags: ["Noselect"]}
+             ]
+
+      assert Client.info(client, :mailboxes) == listed
+    end
+
     test "select", %{client: client} do
       Agent.update(client, fn state ->
         state

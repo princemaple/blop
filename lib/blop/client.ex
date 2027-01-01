@@ -139,9 +139,7 @@ defmodule Blop.Client do
   def list(client, reference \\ ~s|""|, mailbox \\ "*") do
     with true <- logged_in(client),
          {:ok, list} <- Client.exec(client, Request.list(reference, mailbox)) do
-      for {:mailbox, name, delimiter, flags} <- list do
-        %Blop.Mailbox{name: name, delimiter: delimiter, flags: flags}
-      end
+      mailboxes(list)
     end
     |> tap(fn
       mailboxes when is_list(mailboxes) ->
@@ -203,6 +201,52 @@ defmodule Blop.Client do
     with true <- logged_in(client),
          {:ok, _resp} <- Client.exec(client, Request.create(inspect(mailbox))) do
       :ok
+    end
+  end
+
+  @doc """
+  Add a mailbox to the list of subscribed mailboxes, which the server keeps for the account.
+
+  Mail clients use the list to choose the mailboxes they show. Subscribing does not report new
+  mail, see `idle/1` for that.
+  """
+  @spec subscribe(pid(), String.t()) :: :ok | {:error, term} | false
+  def subscribe(client, mailbox) do
+    with true <- logged_in(client),
+         {:ok, _resp} <- Client.exec(client, Request.subscribe(inspect(mailbox))) do
+      :ok
+    end
+  end
+
+  @doc """
+  Remove a mailbox from the list of subscribed mailboxes. The mailbox itself is kept.
+  """
+  @spec unsubscribe(pid(), String.t()) :: :ok | {:error, term} | false
+  def unsubscribe(client, mailbox) do
+    with true <- logged_in(client),
+         {:ok, _resp} <- Client.exec(client, Request.unsubscribe(inspect(mailbox))) do
+      :ok
+    end
+  end
+
+  @doc """
+  Perform a LSUB command on the server to get the subscribed mailboxes.
+
+  A server may still list a subscribed mailbox that has been deleted. Unlike `list/3`, this does
+  not change the mailboxes in the client state, so use `list/3` before `select/2`.
+  """
+  @spec list_subscribed(pid(), String.t(), String.t()) ::
+          [%Mailbox{}] | {:error, term} | false
+  def list_subscribed(client, reference \\ ~s|""|, mailbox \\ "*") do
+    with true <- logged_in(client),
+         {:ok, list} <- Client.exec(client, Request.lsub(reference, mailbox)) do
+      mailboxes(list)
+    end
+  end
+
+  defp mailboxes(list) do
+    for {:mailbox, name, delimiter, flags} <- list do
+      %Mailbox{name: name, delimiter: delimiter, flags: flags}
     end
   end
 

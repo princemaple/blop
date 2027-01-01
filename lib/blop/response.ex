@@ -38,33 +38,35 @@ defmodule Blop.Response do
     {:flags, Enum.reject(flags, &is_binary/1)}
   end
 
-  # For LIST response with empty flags
+  # For LIST and LSUB responses with empty flags
   defp extract_message_data(
          {:response_data,
           [
             "*",
             {:mailbox_data,
              [
-               "LIST",
+               command,
                {:mailbox_list, ["(", ")", delimiter, {:mailbox, name}]}
              ]}
           ]}
-       ) do
+       )
+       when command in ["LIST", "LSUB"] do
     {:mailbox, name, delimiter, []}
   end
 
-  # For LIST response
+  # For LIST and LSUB responses
   defp extract_message_data(
          {:response_data,
           [
             "*",
             {:mailbox_data,
              [
-               "LIST",
+               command,
                {:mailbox_list, ["(", {:mbx_list_flags, flags}, ")", delimiter, {:mailbox, name}]}
              ]}
           ]}
-       ) do
+       )
+       when command in ["LIST", "LSUB"] do
     {:mailbox, name, delimiter, extract_mbx_flags(flags)}
   end
 
