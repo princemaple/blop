@@ -538,10 +538,9 @@ defmodule Blop.Client do
         end
 
       {:ok, other, rest} ->
-        unless String.starts_with?(other, command.tag <> " ") and
-                 drain_untagged(command, rest) == :ok do
-          close_client(command)
-        end
+        if String.starts_with?(other, command.tag <> " "),
+          do: drain_untagged(command, rest),
+          else: close_client(command)
 
         {:error, other}
 
@@ -551,7 +550,7 @@ defmodule Blop.Client do
   end
 
   # Updates may follow a rejection in the same read. The last one may still be incomplete, and its
-  # end must not be left for the next command.
+  # end must not be left for the next command. Anything else closes the client, as does a failed read.
   defp drain_untagged(_command, ""), do: :ok
 
   defp drain_untagged(command, "*" <> _ = buffer) do
@@ -561,7 +560,7 @@ defmodule Blop.Client do
     end
   end
 
-  defp drain_untagged(_command, _buffer), do: {:error, :out_of_sync}
+  defp drain_untagged(command, _buffer), do: close_client(command)
 
   defp finish_untagged(command, line, rest, chunks \\ []) do
     chunks = [line | chunks]

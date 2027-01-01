@@ -392,6 +392,7 @@ defmodule Blop.ClientTimeoutTest do
     reply({:error, :timeout})
     assert {:error, "EX1 NO full\r\n"} = Client.append(client, "INBOX", "body")
     assert_received :closed
+    refute_received :closed
     assert {:error, :closed} = Client.exec(client, Request.noop())
   end
 
