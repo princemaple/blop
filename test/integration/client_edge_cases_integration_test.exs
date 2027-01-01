@@ -101,6 +101,9 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
       refute Client.list(client)
       refute Client.select(client, "INBOX")
       refute Client.create(client, "Nope")
+      refute Client.subscribe(client, "Nope")
+      refute Client.unsubscribe(client, "Nope")
+      refute Client.list_subscribed(client)
       refute Client.idle(client)
       refute Client.append(client, "INBOX", "Subject: x\r\n\r\ny")
     end
@@ -216,6 +219,28 @@ defmodule Blop.ClientEdgeCasesIntegrationTest do
       names = client |> Client.list(~s|""|, prefix <> "*") |> Enum.map(& &1.name) |> Enum.sort()
 
       assert names == [prefix <> "A", prefix <> "B"]
+    end
+
+    test "subscribed mailboxes are kept for the account" do
+      folder = uniq("Sub scribed")
+      {user, client} = client_with_folder(folder)
+      subscribed = fn client -> client |> Client.list_subscribed() |> Enum.map(& &1.name) end
+
+      :ok = Client.unsubscribe(client, folder)
+      refute folder in subscribed.(client)
+
+      assert :ok = Client.subscribe(client, folder)
+      assert folder in subscribed.(client)
+
+      {:ok, other} = connect()
+      :ok = Client.login(other, user, "pass")
+      assert folder in subscribed.(other)
+
+      assert :ok = Client.unsubscribe(client, folder)
+      refute folder in subscribed.(client)
+      assert folder in Enum.map(Client.list(client), & &1.name)
+
+      assert {:error, {"NO", _}} = Client.subscribe(client, uniq("Missing"))
     end
 
     test "non-ASCII folder names round trip through modified UTF-7" do

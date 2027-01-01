@@ -55,6 +55,15 @@ Client.create(client, "New Mailbox")
 Client.list(client)
 ```
 
+Keep a list of favourite mailboxes on the server. This does not report new mail; `Client.idle/1`
+waits for that:
+
+```elixir
+Client.subscribe(client, "New Mailbox")
+Client.list_subscribed(client)
+Client.unsubscribe(client, "New Mailbox")
+```
+
 Read the MIME tree of a message and download a single part instead of the whole message:
 
 ```elixir

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Client.subscribe/2`, `Client.unsubscribe/2` and `Client.list_subscribed/3` manage the list of
+  subscribed mailboxes that the server keeps for the account.
+
+### Fixed
+
+- The reply to `LSUB` is returned as mailboxes, like the one to `LIST`. It used to be returned raw
+  and printed as unmatched.
+
 ## [0.5.0] - 2027-01-01
 
 ### Changed
